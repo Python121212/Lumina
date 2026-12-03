@@ -1,0 +1,67 @@
+name: Set up release signing key
+
+# リリース APK の署名鍵を生成し、GitHub Actions のシークレットとして保存します。
+# 鍵は GitHub のランナー上で生成され、GitHub の外には出ません。
+# すでに鍵が設定されている場合は、誤って鍵を回転させないよう何もしません。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/setup-signing.yml
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  setup:
+    name: Generate signing key
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Generate keystore and store it as Actions secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          {
+            set -euo pipefail
+            REPO="${{ github.repository }}"
+
+            SECRETS=$(gh secret list --repo "$REPO" | awk '{print $1}')
+            case "$SECRETS" in
+              *LUMINA_KEYSTORE_BASE64*)
+                echo "LUMINA_KEYSTORE_BASE64 is already configured; keeping the existing key."
+                echo "::notice title=Signing key already configured::既存の署名鍵をそのまま使用します"
+                ;;
+              *)
+                PASSWORD=$(openssl rand -hex 24)
+                KEYSTORE="$RUNNER_TEMP/lumina-release.p12"
+                keytool -genkeypair -v \
+                  -storetype PKCS12 \
+                  -keystore "$KEYSTORE" \
+                  -alias lumina \
+                  -keyalg RSA -keysize 2048 -sigalg SHA256withRSA \
+                  -validity 10000 \
+                  -storepass "$PASSWORD" -keypass "$PASSWORD" \
+                  -dname "CN=Lumina Search, O=Lumina, C=JP"
+
+                base64 -w 0 "$KEYSTORE" > "$RUNNER_TEMP/keystore.b64"
+                gh secret set LUMINA_KEYSTORE_BASE64 --repo "$REPO" < "$RUNNER_TEMP/keystore.b64"
+                printf '%s' "$PASSWORD" | gh secret set LUMINA_KEYSTORE_PASSWORD --repo "$REPO"
+                printf '%s' "lumina" | gh secret set LUMINA_KEY_ALIAS --repo "$REPO"
+                printf '%s' "$PASSWORD" | gh secret set LUMINA_KEY_PASSWORD --repo "$REPO"
+
+                rm -f "$KEYSTORE" "$RUNNER_TEMP/keystore.b64"
+                echo "Configured secrets: $(gh secret list --repo "$REPO" | awk '{print $1}' | tr '\n' ' ')"
+                echo "::notice title=Signing key created::署名鍵を生成し、Actions シークレットに保存しました"
+                ;;
+            esac
+          } > setup.log 2>&1
+          status=$?
+          cat setup.log
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Signing key setup failed::$(tail -n 30 setup.log | sed -e 's/%/%25/g' -e 's/\r$//' | awk '{ printf "%s%%0A", $0 }')"
+            exit "$status"
+          fi

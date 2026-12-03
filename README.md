@@ -19,8 +19,9 @@ Android 用の検索エンジンアプリです。キーワードを入力する
 `lumina-search-vX.Y.Z.apk` をダウンロードし、Android 端末でインストールしてください。
 
 - 対応 OS: Android 7.0 (API 24) 以降
-- 署名: 現在はデバッグ鍵で署名しています。別の鍵で署名した APK へ上書きインストールする場合は、
-  先にアプリをアンインストールする必要があります。
+- 署名: v1.0.1 以降はリリース用の鍵で署名しています。
+  v1.0.0 はデバッグ鍵で署名した試作版のため、インストール済みの場合は一度アンインストールしてください
+  （署名が異なるため上書きインストールはできません）。
 
 ## ビルド方法
 
@@ -28,7 +29,7 @@ Android Studio でこのリポジトリを開き、`app` を実行するか、�
 
 ```bash
 ./gradlew :app:assembleDebug    # デバッグ APK
-./gradlew :app:assembleRelease  # リリース APK
+./gradlew :app:assembleRelease  # リリース APK（難読化あり）
 ```
 
 生成物は `app/build/outputs/apk/` に出力されます。
@@ -38,24 +39,50 @@ Android Studio でこのリポジトリを開き、`app` を実行するか、�
 - JDK 17
 - Android SDK (compileSdk 35 / build-tools 35.0.0)
 
+### ローカルでリリース署名を使う
+
+リリース鍵（PKCS#12）を用意し、`local.properties` に以下を追記します。鍵ファイルはコミットしないでください。
+
+```properties
+lumina.keystore.path=/absolute/path/to/lumina-release.p12
+lumina.keystore.password=...
+lumina.key.alias=lumina
+lumina.key.password=...
+```
+
+未設定の場合はデバッグ鍵で署名されます。
+
 ## 自動ビルドと Releases への公開
 
 `main` ブランチへ push すると、GitHub Actions
-([`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)) がリリース APK をビルドし、
+（[`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)）がリリース APK をビルドし、
 GitHub Releases に `lumina-search-v{versionName}.apk` として公開します。
 
-バージョンは `app/build.gradle.kts` の `versionName` で決まります。プルリクエストでは
-ビルドと署名検証のみを行い、Releases への公開は `main` への push 時だけです。
+- バージョンは `app/build.gradle.kts` の `versionName` で決まります
+- リリース APK は R8 で難読化・最適化され、不要なリソースも削除されます
+- `main` への push ではリリース鍵で署名します。プルリクエストのビルドはデバッグ鍵で署名し、
+  Releases には公開しません
 
-## 自分の署名鍵を使う
+## 署名鍵について
 
-`app/build.gradle.kts` の `release` ビルドではデバッグ鍵を使っています。公開配布用の鍵を使う場合は、
-鍵を作成し (鍵ファイルはコミットしないでください)、`signingConfigs` を追加して差し替えてください。
+公開配布用の署名鍵は
+[`.github/workflows/setup-signing.yml`](.github/workflows/setup-signing.yml) が GitHub のランナー上で生成し、
+GitHub Actions のシークレットとして保存しています。
 
-```bash
-keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
-  -validity 10000 -alias lumina
-```
+| シークレット名 | 内容 |
+| --- | --- |
+| `LUMINA_KEYSTORE_BASE64` | 鍵ファイル（PKCS#12）を Base64 にしたもの |
+| `LUMINA_KEYSTORE_PASSWORD` | 鍵ストアのパスワード |
+| `LUMINA_KEY_ALIAS` | 鍵のエイリアス（`lumina`） |
+| `LUMINA_KEY_PASSWORD` | 鍵のパスワード |
+
+- 鍵は GitHub の外に出ないため、**GitHub から取り出すことはできません**。
+  このリポジトリの Actions 経由で APK を公開し続ける限り、鍵を別で保管する必要はありません。
+- 鍵を自分の管理下に置きたい場合は、自分の鍵を作成して上記シークレットを置き換えてください。
+  ただし署名鍵を変えると、インストール済みのアプリは上書き更新できなくなります
+  （新しい `applicationId` にするか、ユーザーに一度アンインストールしてもらう必要があります）。
+- 鍵を作り直すときは、既存のシークレットを削除してから Actions タブの
+  「Set up release signing key」を手動実行してください。
 
 ## プロジェクト構成
 
@@ -68,5 +95,7 @@ keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 \
 │   │   └── SearchPrefs.kt              # 既定エンジンと検索履歴の保存
 │   └── src/main/res/                   # レイアウト・色・文字列・アイコン
 ├── tools/generate_icons.py             # レガシーアイコン (PNG) の生成スクリプト
-└── .github/workflows/build-apk.yml     # APK ビルドと Releases への公開
+└── .github/workflows/
+    ├── build-apk.yml                   # APK ビルドと Releases への公開
+    └── setup-signing.yml               # リリース署名鍵の生成とシークレットへの保存
 ```
