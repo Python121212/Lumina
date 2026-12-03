@@ -19,4 +19,18 @@
     <string name="action_reload">Reload</string>
     <string name="action_open_in_browser">Open in browser</string>
     <string name="action_share">Share</string>
+    <string name="action_adblock">Ad blocking</string>
+    <string name="action_allow_site">Allow ads on this site</string>
+    <string name="action_block_site">Block ads on this site</string>
+    <string name="action_custom_rules">Custom block rules</string>
+    <string name="blocked_count">Blocked %1$d ads</string>
+    <string name="adblock_on">Ad blocking is ON</string>
+    <string name="adblock_off">Ad blocking is OFF</string>
+    <string name="custom_rules_title">Custom block rules</string>
+    <string name="custom_rules_hint">One rule per line: a domain (ads.example.com) or part of a URL (/ads/banner)</string>
+    <string name="rules_saved">Rules saved</string>
+    <string name="site_allowed">Ads are allowed on %1$s</string>
+    <string name="site_blocked">Ads are blocked on %1$s</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
 </resources>

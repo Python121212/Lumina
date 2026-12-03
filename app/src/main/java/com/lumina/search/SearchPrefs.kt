@@ -17,6 +17,27 @@ class SearchPrefs(context: Context) {
             prefs.edit().putString(KEY_ENGINE, value).apply()
         }
 
+    /** 広告ブロックの有効 / 無効（既定は有効）。 */
+    var adBlockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ADBLOCK_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ADBLOCK_ENABLED, value).apply()
+        }
+
+    /** ユーザーが追加したブロックルール（1 行に 1 つ）。 */
+    var customBlockRules: String
+        get() = prefs.getString(KEY_ADBLOCK_RULES, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_ADBLOCK_RULES, value).apply()
+        }
+
+    /** 広告ブロックを適用しないサイト。 */
+    var allowedHosts: Set<String>
+        get() = prefs.getStringSet(KEY_ADBLOCK_ALLOWED, emptySet())?.toSet() ?: emptySet()
+        set(value) {
+            prefs.edit().putStringSet(KEY_ADBLOCK_ALLOWED, value).apply()
+        }
+
     fun loadHistory(): MutableList<String> {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return mutableListOf()
         return try {
@@ -64,6 +85,9 @@ class SearchPrefs(context: Context) {
         const val PREFS_NAME = "lumina_search_prefs"
         const val KEY_ENGINE = "default_engine"
         const val KEY_HISTORY = "history"
+        const val KEY_ADBLOCK_ENABLED = "adblock_enabled"
+        const val KEY_ADBLOCK_RULES = "adblock_rules"
+        const val KEY_ADBLOCK_ALLOWED = "adblock_allowed_hosts"
         const val MAX_HISTORY = 20
     }
 }
