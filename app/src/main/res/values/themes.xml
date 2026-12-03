@@ -10,7 +10,7 @@
         <item name="colorOnSecondary">@color/lumina_on_secondary</item>
         <item name="colorSecondaryContainer">@color/lumina_secondary_container</item>
         <item name="colorOnSecondaryContainer">@color/lumina_on_secondary_container</item>
-        <item name="colorBackground">@color/lumina_background</item>
+        <item name="android:colorBackground">@color/lumina_background</item>
         <item name="colorOnBackground">@color/lumina_on_background</item>
         <item name="colorSurface">@color/lumina_surface</item>
         <item name="colorOnSurface">@color/lumina_on_surface</item>
