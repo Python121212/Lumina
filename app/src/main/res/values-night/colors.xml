@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lumina_primary">#A5B4FC</color>
+    <color name="lumina_on_primary">#1E1B4B</color>
+    <color name="lumina_primary_container">#3730A3</color>
+    <color name="lumina_on_primary_container">#E0E7FF</color>
+    <color name="lumina_secondary">#818CF8</color>
+    <color name="lumina_on_secondary">#1E1B4B</color>
+    <color name="lumina_secondary_container">#312E81</color>
+    <color name="lumina_on_secondary_container">#E0E7FF</color>
+    <color name="lumina_background">#0B1120</color>
+    <color name="lumina_on_background">#E2E8F0</color>
+    <color name="lumina_surface">#0B1120</color>
+    <color name="lumina_on_surface">#E2E8F0</color>
+    <color name="lumina_surface_variant">#1E293B</color>
+    <color name="lumina_on_surface_variant">#94A3B8</color>
+    <color name="lumina_surface_container_lowest">#070B14</color>
+    <color name="lumina_surface_container_low">#111827</color>
+    <color name="lumina_surface_container">#161E2E</color>
+    <color name="lumina_surface_container_high">#1E293B</color>
+    <color name="lumina_surface_container_highest">#27344A</color>
+    <color name="lumina_surface_bright">#1E293B</color>
+    <color name="lumina_surface_dim">#0B1120</color>
+    <color name="lumina_surface_inverse">#E2E8F0</color>
+    <color name="lumina_on_surface_inverse">#1E293B</color>
+    <color name="lumina_outline">#64748B</color>
+    <color name="lumina_outline_variant">#334155</color>
+</resources>
