@@ -23,21 +23,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -47,7 +47,29 @@ jobs:
             gradle-${{ runner.os }}-
 
       - name: Build release APK
-        run: chmod +x ./gradlew && ./gradlew --no-daemon --stacktrace :app:assembleRelease
+        id: build
+        continue-on-error: true
+        run: |
+          set +e
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleRelease > build.log 2>&1
+          status=$?
+          cat build.log
+          exit "$status"
+
+      # ビルドが失敗したときは、原因を注釈 (annotation) として残してジョブを失敗させます。
+      - name: Report build failure
+        if: steps.build.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          {
+            echo "--- error lines ---"
+            grep -E "^e: |error: |ERROR: |What went wrong|Execution failed|Could not |Caused by: |A problem occurred|FAILURE: " build.log | tail -n 60 || true
+            echo "--- last 60 lines ---"
+            tail -n 60 build.log
+          } | sed -e 's/%/%25/g' -e 's/\r$//' | awk '{ printf "%s%%0A", $0 }' > message.txt
+          echo "::error title=Gradle build failed::$(cat message.txt)"
+          exit 1
 
       - name: Prepare and verify APK
         id: apk
@@ -85,7 +107,7 @@ jobs:
           "$AAPT2" dump badging "$NAME" | sed -n '1,20p'
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lumina-search-apk
           path: ${{ steps.apk.outputs.name }}
