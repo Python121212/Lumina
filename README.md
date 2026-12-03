@@ -62,12 +62,12 @@ GitHub Releases に `lumina-search-v{versionName}.apk` として公開します�
 - リリース APK は R8 で難読化・最適化され、不要なリソースも削除されます
 - `main` への push ではリリース鍵で署名します。プルリクエストのビルドはデバッグ鍵で署名し、
   Releases には公開しません
+- リリース鍵のシークレットが未設定の場合は、デバッグ鍵でビルドし、Releases への公開もスキップします
 
 ## 署名鍵について
 
-公開配布用の署名鍵は
-[`.github/workflows/setup-signing.yml`](.github/workflows/setup-signing.yml) が GitHub のランナー上で生成し、
-GitHub Actions のシークレットとして保存しています。
+公開配布用の APK は、GitHub Actions のシークレットに保存したリリース鍵で署名します。
+鍵はリポジトリにはコミットせず、シークレットとしてのみ扱います。
 
 | シークレット名 | 内容 |
 | --- | --- |
@@ -76,13 +76,22 @@ GitHub Actions のシークレットとして保存しています。
 | `LUMINA_KEY_ALIAS` | 鍵のエイリアス（`lumina`） |
 | `LUMINA_KEY_PASSWORD` | 鍵のパスワード |
 
-- 鍵は GitHub の外に出ないため、**GitHub から取り出すことはできません**。
-  このリポジトリの Actions 経由で APK を公開し続ける限り、鍵を別で保管する必要はありません。
-- 鍵を自分の管理下に置きたい場合は、自分の鍵を作成して上記シークレットを置き換えてください。
-  ただし署名鍵を変えると、インストール済みのアプリは上書き更新できなくなります
+- 鍵は **Settings → Secrets and variables → Actions** で設定します。
+  シークレットが未設定の間は、デバッグ鍵でビルドし、Releases への公開はスキップされます
+  （デバッグ鍵で署名した APK を誤って公開しないためです）。
+- 鍵ファイル（`.p12` / `.jks`）とパスワードは、安全な場所にバックアップしてください。
+  鍵を失うと、インストール済みのアプリを同じ署名で更新できなくなります。
+- 署名鍵を変えると、インストール済みのアプリは上書き更新できなくなります
   （新しい `applicationId` にするか、ユーザーに一度アンインストールしてもらう必要があります）。
-- 鍵を作り直すときは、既存のシークレットを削除してから Actions タブの
-  「Set up release signing key」を手動実行してください。
+
+### 鍵の作り方
+
+```bash
+keytool -genkeypair -v -storetype PKCS12 -keystore lumina-release.p12 \
+  -alias lumina -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 10000 \
+  -dname "CN=Lumina Search, O=Lumina, C=JP"
+base64 -w 0 lumina-release.p12   # → LUMINA_KEYSTORE_BASE64 に設定
+```
 
 ## プロジェクト構成
 
@@ -95,7 +104,5 @@ GitHub Actions のシークレットとして保存しています。
 │   │   └── SearchPrefs.kt              # 既定エンジンと検索履歴の保存
 │   └── src/main/res/                   # レイアウト・色・文字列・アイコン
 ├── tools/generate_icons.py             # レガシーアイコン (PNG) の生成スクリプト
-└── .github/workflows/
-    ├── build-apk.yml                   # APK ビルドと Releases への公開
-    └── setup-signing.yml               # リリース署名鍵の生成とシークレットへの保存
+└── .github/workflows/build-apk.yml     # APK ビルドと Releases への公開
 ```

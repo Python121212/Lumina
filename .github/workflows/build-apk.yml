@@ -59,12 +59,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$LUMINA_KEYSTORE_PASSWORD" ] || [ -z "$LUMINA_KEY_ALIAS" ] || [ -z "$LUMINA_KEY_PASSWORD" ]; then
-            echo "::error title=Signing secrets are not configured::LUMINA_KEYSTORE_BASE64 / LUMINA_KEYSTORE_PASSWORD / LUMINA_KEY_ALIAS / LUMINA_KEY_PASSWORD を Actions シークレットに設定してください"
-            exit 1
+            echo "::notice title=Release signing is not configured::シークレットが未設定のため、デバッグ鍵でビルドし、Releases への公開はスキップします"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           KEYSTORE_PATH="$RUNNER_TEMP/lumina-release.p12"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
           echo "path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Build release APK
@@ -146,8 +148,9 @@ jobs:
           retention-days: 30
 
       # main への push 時に APK を GitHub Releases へ公開します。
+      # リリース署名鍵が設定されていない場合は公開しません (デバッグ鍵で署名した APK を誤って公開しないため)。
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.signing.outputs.configured == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.apk.outputs.tag }}

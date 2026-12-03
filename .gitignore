@@ -16,3 +16,4 @@ Thumbs.db
 *.keystore
 *.p12
 *.pfx
+/keystore/
