@@ -1,7 +1,26 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// リリース署名用の設定。
+// CI では環境変数、ローカルでは local.properties から読み込みます。
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(envName: String, propertyName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
+
+val releaseKeystoreFile = signingValue("LUMINA_KEYSTORE_PATH", "lumina.keystore.path")
+    ?.let { rootProject.file(it) }
+    ?.takeIf { it.exists() }
 
 android {
     namespace = "com.lumina.search"
@@ -11,18 +30,34 @@ android {
         applicationId = "com.lumina.search"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystore = releaseKeystoreFile
+            if (keystore != null) {
+                storeFile = keystore
+                storePassword = signingValue("LUMINA_KEYSTORE_PASSWORD", "lumina.keystore.password")
+                keyAlias = signingValue("LUMINA_KEY_ALIAS", "lumina.key.alias")
+                keyPassword = signingValue("LUMINA_KEY_PASSWORD", "lumina.key.password")
+                storeType = "pkcs12"
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
-            // 専用の署名鍵をまだ用意していないため、リリース版もデバッグ鍵で署名して
-            // そのままインストールできるようにしています。
-            // 自分の鍵で署名する場合は local.properties などに置き換えてください。
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // リリース鍵が設定されていない場合 (プルリクエストのビルドや鍵なしのローカル環境) は、
+            // 動作確認のためにデバッグ鍵で署名します。公開用 APK は CI でリリース鍵を使って署名されます。
+            signingConfig = if (releaseKeystoreFile != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

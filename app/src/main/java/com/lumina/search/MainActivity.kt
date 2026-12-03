@@ -623,7 +623,7 @@ class MainActivity : AppCompatActivity() {
     // endregion
 
     private companion object {
-        const val APP_VERSION = "1.0.0"
+        const val APP_VERSION = "1.0.1"
         const val MIN_SUGGESTION_LENGTH = 2
         const val SUGGESTION_DELAY_MS = 250L
         const val MAX_SUGGESTIONS = 8
