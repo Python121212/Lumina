@@ -9,7 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
+import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Menu
@@ -20,11 +23,14 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -34,6 +40,8 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.chip.Chip
 import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.lumina.search.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -60,6 +69,12 @@ class MainActivity : AppCompatActivity() {
     private var suggestJob: Job? = null
     private var suppressTextWatcher = false
 
+    private val adBlocker = AdBlocker()
+
+    /** 現在表示しているページのホスト（shouldInterceptRequest から参照するため volatile）。 */
+    @Volatile
+    private var pageHost: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -67,6 +82,7 @@ class MainActivity : AppCompatActivity() {
 
         prefs = SearchPrefs(this)
         currentEngine = SearchEngine.fromId(prefs.defaultEngineId)
+        reloadAdBlockRules()
 
         setSupportActionBar(binding.toolbar)
         applyWindowInsets()
@@ -119,7 +135,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_main, menu)
+        menu.findItem(R.id.action_adblock)?.isChecked = prefs.adBlockEnabled
         return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val host = currentPageHost()
+        val allowed = host != null && adBlocker.isHostAllowed(host)
+        menu.findItem(R.id.action_allow_site)?.setTitle(
+            if (allowed) R.string.action_block_site else R.string.action_allow_site
+        )
+        return super.onPrepareOptionsMenu(menu)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -149,6 +175,22 @@ class MainActivity : AppCompatActivity() {
                 prefs.clearHistory()
                 refreshHistory()
                 toast(R.string.history_cleared)
+                true
+            }
+            R.id.action_adblock -> {
+                val enabled = !prefs.adBlockEnabled
+                prefs.adBlockEnabled = enabled
+                item.isChecked = enabled
+                toast(if (enabled) R.string.adblock_on else R.string.adblock_off)
+                reloadCurrentPage()
+                true
+            }
+            R.id.action_allow_site -> {
+                toggleSiteAllowance()
+                true
+            }
+            R.id.action_custom_rules -> {
+                showCustomRulesDialog()
                 true
             }
             else -> super.onOptionsItemSelected(item)
@@ -198,7 +240,29 @@ class MainActivity : AppCompatActivity() {
                     return handleUrl(url)
                 }
 
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val url = request?.url?.toString() ?: return null
+                    if (request.isForMainFrame) {
+                        // ページ本体の読み込み（iframe では呼ばれない）
+                        pageHost = hostOf(url)
+                        adBlocker.resetBlockedCount()
+                        return null
+                    }
+                    if (!prefs.adBlockEnabled) return null
+                    if (!adBlocker.shouldBlock(url, false, pageHost)) return null
+                    return blockedResponse(request, url)
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (url != null && url == view?.url) {
+                        // ページ本体の読み込み（iframe では呼ばれない）
+                        pageHost = hostOf(url)
+                        adBlocker.resetBlockedCount()
+                        supportActionBar?.subtitle = null
+                    }
                     if (showingHome) return
                     binding.progressBar.isVisible = true
                 }
@@ -206,6 +270,8 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (showingHome) return
                     binding.progressBar.isVisible = false
+                    updateBlockedSubtitle()
+                    injectAdBlockCss(view)
                 }
 
                 override fun onReceivedError(
@@ -367,6 +433,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         showingHome = true
+        pageHost = null
+        adBlocker.resetBlockedCount()
+        updateBlockedSubtitle()
         hideSuggestions()
         binding.webView.stopLoading()
         binding.webView.loadUrl("about:blank")
@@ -388,6 +457,26 @@ class MainActivity : AppCompatActivity() {
     private fun currentPageUrl(): String? {
         if (showingHome) return null
         return binding.webView.url?.takeIf { it != "about:blank" }
+    }
+
+    private fun currentPageHost(): String? = hostOf(currentPageUrl())
+
+    private fun hostOf(url: String?): String? {
+        if (url == null) return null
+        return try {
+            Uri.parse(url).host?.lowercase()?.removePrefix("www.")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 設定の変更を反映するために、表示中のページを再読み込みします。 */
+    private fun reloadCurrentPage() {
+        if (currentPageUrl() == null) {
+            updateBlockedSubtitle()
+            return
+        }
+        binding.webView.reload()
     }
 
     private fun sharePage() {
@@ -548,6 +637,107 @@ class MainActivity : AppCompatActivity() {
 
     // endregion
 
+    // region ad blocking
+
+    private fun reloadAdBlockRules() {
+        val (customHosts, customPaths) = AdBlockRules.parseCustomRules(prefs.customBlockRules)
+        adBlocker.updateRules(
+            hosts = AdBlockRules.defaultHosts + customHosts,
+            paths = AdBlockRules.defaultPaths + customPaths,
+            segments = AdBlockRules.defaultSegments,
+            allowedHosts = prefs.allowedHosts
+        )
+    }
+
+    /** ブロックした件数をツールバーのサブタイトルに表示します。 */
+    private fun updateBlockedSubtitle() {
+        val count = if (prefs.adBlockEnabled && !showingHome) adBlocker.blockedCount() else 0
+        supportActionBar?.subtitle = if (count > 0) getString(R.string.blocked_count, count) else null
+    }
+
+    /** ページ内の広告要素を隠すスタイルを注入します。 */
+    private fun injectAdBlockCss(view: WebView?) {
+        if (view == null || !prefs.adBlockEnabled) return
+        val host = hostOf(view.url) ?: return
+        if (adBlocker.isHostAllowed(host)) return
+        view.evaluateJavascript(AdBlockRules.cosmeticScript, null)
+    }
+
+    /** ブロックしたリクエストの代わりに返す空のレスポンス。 */
+    private fun blockedResponse(request: WebResourceRequest, url: String): WebResourceResponse {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        val accept = request.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+            ?.value
+            .orEmpty()
+        return when {
+            accept.contains("image/") || IMAGE_EXTENSIONS.any { path.endsWith(it) } ->
+                WebResourceResponse("image/gif", null, ByteArrayInputStream(TRANSPARENT_GIF))
+            path.endsWith(".js") ->
+                WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+            else ->
+                WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+        }
+    }
+
+    /** 表示中のサイトについて、広告ブロックの許可 / ブロックを切り替えます。 */
+    private fun toggleSiteAllowance() {
+        val host = currentPageHost()
+        if (host == null) {
+            toast(R.string.no_page_to_open)
+            return
+        }
+        val wasAllowed = adBlocker.isHostAllowed(host)
+        val allowed = prefs.allowedHosts.toMutableSet()
+        if (wasAllowed) {
+            allowed.removeAll(adBlocker.allowedEntriesFor(host))
+        } else {
+            allowed.add(host)
+        }
+        prefs.allowedHosts = allowed
+        reloadAdBlockRules()
+        toast(if (wasAllowed) R.string.site_blocked else R.string.site_allowed, host)
+        reloadCurrentPage()
+    }
+
+    /** カスタムブロックルールを編集するダイアログを表示します。 */
+    private fun showCustomRulesDialog() {
+        val padding = (16 * resources.displayMetrics.density).toInt()
+        val inputLayout = TextInputLayout(this)
+        val input = TextInputEditText(inputLayout.context).apply {
+            setText(prefs.customBlockRules)
+            hint = getString(R.string.custom_rules_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 6
+            maxLines = 12
+            setHorizontallyScrolling(false)
+        }
+        inputLayout.addView(input)
+        val container = FrameLayout(this).apply {
+            setPadding(padding, padding, padding, padding)
+            addView(
+                inputLayout,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.custom_rules_title)
+            .setView(container)
+            .setPositiveButton(R.string.save) { _, _ ->
+                prefs.customBlockRules = input.text?.toString().orEmpty()
+                reloadAdBlockRules()
+                toast(R.string.rules_saved)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // endregion
+
     // region web view helpers
 
     private fun handleUrl(url: String): Boolean {
@@ -616,18 +806,26 @@ class MainActivity : AppCompatActivity() {
         manager?.hideSoftInputFromWindow(binding.searchEditText.windowToken, 0)
     }
 
-    private fun toast(resId: Int) {
-        Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()
+    private fun toast(resId: Int, vararg args: Any) {
+        val text = if (args.isEmpty()) getString(resId) else getString(resId, *args)
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     }
 
     // endregion
 
     private companion object {
-        const val APP_VERSION = "1.0.1"
+        const val APP_VERSION = "1.1.0"
         const val MIN_SUGGESTION_LENGTH = 2
         const val SUGGESTION_DELAY_MS = 250L
         const val MAX_SUGGESTIONS = 8
         const val STATE_LAST_QUERY = "last_query"
         val URL_PATTERN = Regex("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(:\\d+)?(/.*)?$")
+        val IMAGE_EXTENSIONS = listOf(".gif", ".png", ".jpg", ".jpeg", ".webp")
+
+        /** 1x1 の透明 GIF（ブロックした画像の代わりに返します）。 */
+        val TRANSPARENT_GIF: ByteArray = Base64.decode(
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+            Base64.DEFAULT
+        )
     }
 }
