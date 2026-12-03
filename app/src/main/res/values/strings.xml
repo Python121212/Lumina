@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumina Search</string>
+    <string name="search_hint">Search the web</string>
+    <string name="search_hint_with_engine">Search with %1$s</string>
+    <string name="home_tagline">Pick an engine and search the web</string>
+    <string name="recent_searches">Recent searches</string>
+    <string name="clear_history">Clear history</string>
+    <string name="history_cleared">History cleared</string>
+    <string name="enter_search_term">Enter a search term</string>
+    <string name="no_page_to_open">No page to open</string>
+    <string name="no_app_found">No app found to open this link</string>
+    <string name="load_failed">Could not load the page</string>
+    <string name="retry">Retry</string>
+    <string name="share_via">Share via</string>
+    <string name="action_search">Search</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_home">Home</string>
+    <string name="action_reload">Reload</string>
+    <string name="action_open_in_browser">Open in browser</string>
+    <string name="action_share">Share</string>
+</resources>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 虫眼鏡のリング -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M50,32A18,18 0 1,0 50,68A18,18 0 1,0 50,32ZM50,37A13,13 0 1,1 50,63A13,13 0 1,1 50,37Z" />
+    <!-- ハンドル -->
+    <path
+        android:pathData="M63,63L72,72"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <!-- レンズの中の光 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M50,43L51.8,48.2L57,50L51.8,51.8L50,57L48.2,51.8L43,50L48.2,48.2Z" />
+</vector>
