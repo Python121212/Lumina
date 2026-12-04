@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -29,6 +30,108 @@ class TokenizerTest(unittest.TestCase):
     def test_hash(self):
         self.assertEqual(crawler.fnv1a64(b""), 0xCBF29CE484222325)
         self.assertEqual(crawler.fnv1a64(b"a"), 0xAF63DC4C8601EC8C)
+
+
+class WikipediaTest(unittest.TestCase):
+    class FakeFetcher:
+        """`json()` が用意した応答を順に返すフェッチャー。"""
+
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.urls = []
+
+        def json(self, url, delay=0.3):
+            self.urls.append(url)
+            if not self.responses:
+                return None
+            return self.responses.pop(0)
+
+    @staticmethod
+    def top(articles):
+        """Pageviews API の実際の応答形式。"""
+        return {"items": [{"project": "ja.wikipedia", "access": "all-access", "year": "2026",
+                           "month": "11", "day": "30", "articles": articles}]}
+
+    def test_titles_from_articles(self):
+        fetcher = self.FakeFetcher([
+            self.top([
+                {"article": "Main_Page", "views": 100, "rank": 1},
+                {"article": "特別:検索", "views": 90, "rank": 2},
+                {"article": "Special:Search", "views": 80, "rank": 3},
+                {"article": "東京都", "views": 70, "rank": 4},
+                {"article": "Kotlin_(programming_language)", "views": 60, "rank": 5},
+                {"article": "Star_Wars:_Episode_IV", "views": 50, "rank": 6},
+                {"article": "-", "views": 40, "rank": 7},
+                {"article": "Wikipedia:Main_Page", "views": 30, "rank": 8},
+            ]),
+            self.top([
+                {"article": "東京都", "views": 100, "rank": 1},
+                {"article": "機械学習", "views": 90, "rank": 2},
+            ]),
+        ])
+        titles = crawler.wikipedia_titles(fetcher, "ja", days=1, limit=10)
+        self.assertEqual(titles, ["東京都", "Kotlin (programming language)", "Star Wars: Episode IV", "機械学習"])
+        # 2 日目以降は agent=user を優先して 1 日 1 リクエストで終わります。
+        self.assertEqual(len(fetcher.urls), 2)
+        self.assertTrue(fetcher.urls[0].startswith(
+            "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/ja.wikipedia/all-access/user/"))
+
+    def test_titles_limit(self):
+        fetcher = self.FakeFetcher([
+            self.top([{"article": f"記事{i}", "views": 100 - i, "rank": i + 1} for i in range(20)]),
+        ])
+        self.assertEqual(crawler.wikipedia_titles(fetcher, "ja", days=1, limit=3), ["記事0", "記事1", "記事2"])
+        self.assertEqual(len(fetcher.urls), 1)
+
+    def test_titles_skips_missing_days(self):
+        fetcher = self.FakeFetcher([None, None, self.top([{"article": "Android", "views": 1, "rank": 1}])])
+        self.assertEqual(crawler.wikipedia_titles(fetcher, "en", days=2, limit=5), ["Android"])
+
+    def test_is_article(self):
+        self.assertTrue(crawler.is_wikipedia_article("Android"))
+        self.assertTrue(crawler.is_wikipedia_article("Star_Wars:_Episode_IV"))
+        self.assertFalse(crawler.is_wikipedia_article("Main_Page"))
+        self.assertFalse(crawler.is_wikipedia_article("メインページ"))
+        self.assertFalse(crawler.is_wikipedia_article("-"))
+        self.assertFalse(crawler.is_wikipedia_article("Special:Search"))
+        self.assertFalse(crawler.is_wikipedia_article("特別:検索"))
+        self.assertFalse(crawler.is_wikipedia_article("Template:Infobox"))
+        self.assertFalse(crawler.is_wikipedia_article("利用者:Example"))
+        self.assertFalse(crawler.is_wikipedia_article(""))
+
+    def test_documents(self):
+        fetcher = self.FakeFetcher([{
+            "query": {"pages": [
+                {"title": "東京都", "extract": "東京都は日本の首都です。", "fullurl": "https://ja.wikipedia.org/wiki/東京都"},
+                {"title": "空", "extract": "", "fullurl": "https://ja.wikipedia.org/wiki/空"},
+                {"title": "リンクなし", "extract": "本文"},
+            ]},
+        }])
+        documents = crawler.wikipedia_documents(fetcher, "ja", ["東京都", "空", "リンクなし"])
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(documents[0].title, "東京都")
+        self.assertEqual(documents[0].url, "https://ja.wikipedia.org/wiki/東京都")
+        self.assertIn("首都", documents[0].text)
+        self.assertEqual(len(fetcher.urls), 1)
+        self.assertIn("exlimit=20", fetcher.urls[0])
+        self.assertIn("titles=%E6%9D%B1%E4%BA%AC%E9%83%BD|%E7%A9%BA|%E3%83%AA%E3%83%B3%E3%82%AF%E3%81%AA%E3%81%97", fetcher.urls[0])
+
+    def test_batches_respect_limits(self):
+        # 短いタイトルは 20 件ずつ。
+        self.assertEqual([len(b) for b in crawler.wikipedia_batches([f"a{i}" for i in range(45)])], [20, 20, 5])
+        # 長いタイトルは URL の長さで区切ります。
+        long_titles = ["あ" * 200] * 10
+        batches = crawler.wikipedia_batches(long_titles)
+        self.assertEqual([len(b) for b in batches], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
+        for batch in batches:
+            self.assertLessEqual(len(urllib.parse.quote("|".join(batch), safe="|")), crawler.WIKIPEDIA_MAX_QUERY_CHARS)
+        self.assertEqual(crawler.wikipedia_batches([]), [])
+
+    def test_documents_batches(self):
+        fetcher = self.FakeFetcher([{"query": {"pages": []}}, {"query": {"pages": []}}, {"query": {"pages": []}}])
+        titles = [f"記事{i}" for i in range(45)]
+        self.assertEqual(crawler.wikipedia_documents(fetcher, "ja", titles), [])
+        self.assertEqual(len(fetcher.urls), 3)
 
 
 class UrlTest(unittest.TestCase):
