@@ -8,7 +8,6 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -24,7 +23,7 @@ import java.util.zip.GZIPInputStream
  *
  * ネットワークを使うため、バックグラウンドスレッドから呼び出してください。
  */
-class IndexUpdater(context: Context) {
+class IndexUpdater(context: Context, private val baseUrl: String = BASE_URL) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,11 +82,11 @@ class IndexUpdater(context: Context) {
     private fun fetchManifest(): JSONObject? {
         var connection: HttpURLConnection? = null
         return try {
-            connection = open(MANIFEST_URL)
+            connection = open(baseUrl + MANIFEST_NAME)
             prefs.getString(KEY_ETAG, null)?.let { connection.setRequestProperty("If-None-Match", it) }
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) return null
-            val text = connection.inputStream.bufferedReader().use { it.readText() }
+            val text = decoded(connection.inputStream).bufferedReader().use { it.readText() }
             connection.getHeaderField("ETag")?.let { etag ->
                 prefs.edit().putString(KEY_ETAG, etag).apply()
             }
@@ -103,18 +102,12 @@ class IndexUpdater(context: Context) {
         var connection: HttpURLConnection? = null
         val temp = File(directory, "lumina-index.tmp")
         try {
-            connection = open(BASE_URL + manifest.optString("file", "lumina-index.bin.gz"))
+            connection = open(baseUrl + manifest.optString("file", "lumina-index.bin.gz"))
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
             if (!directory.exists()) directory.mkdirs()
             val digest = MessageDigest.getInstance("SHA-256")
-            val raw: InputStream = connection.inputStream
-            val input: InputStream = if (connection.contentEncoding?.equals("gzip", ignoreCase = true) == true) {
-                GZIPInputStream(BufferedInputStream(raw))
-            } else {
-                BufferedInputStream(raw)
-            }
             var total = 0L
-            input.use { source ->
+            decoded(connection.inputStream).use { source ->
                 FileOutputStream(temp).use { target ->
                     val buffer = ByteArray(BUFFER_SIZE)
                     while (true) {
@@ -154,6 +147,16 @@ class IndexUpdater(context: Context) {
         setRequestProperty("Accept-Encoding", "gzip")
     }
 
+    /** gzip 圧縮されたレスポンスを、形式を確かめてから展開します。 */
+    private fun decoded(input: InputStream): InputStream {
+        val buffered = BufferedInputStream(input)
+        buffered.mark(2)
+        val first = buffered.read()
+        val second = buffered.read()
+        buffered.reset()
+        return if (first == 0x1f && second == 0x8b) GZIPInputStream(buffered) else buffered
+    }
+
     private fun indexFile(): File = File(directory, "lumina-index.bin")
 
     private fun toHex(bytes: ByteArray): String {
@@ -168,7 +171,7 @@ class IndexUpdater(context: Context) {
     companion object {
         /** インデックスを公開している Releases の URL。 */
         const val BASE_URL = "https://github.com/Python121212/Lumina/releases/download/search-index/"
-        private const val MANIFEST_URL = BASE_URL + "lumina-index.json"
+        private const val MANIFEST_NAME = "lumina-index.json"
         private const val PREFS_NAME = "lumina_search_index"
         private const val DIRECTORY = "search"
         private const val KEY_ETAG = "manifest_etag"
