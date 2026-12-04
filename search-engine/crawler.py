@@ -40,6 +40,11 @@ VERSION = 1
 # 文書 1 件あたり索引化する本文の最大文字数と、表示用スニペットの文字数。
 MAX_TEXT_CHARS = 1200
 SNIPPET_CHARS = 160
+# 本文がこれより短いページは索引に入れません。
+MIN_BODY_CHARS = 40
+# 1 ページからたどるリンクの上限。
+MAX_LINKS_PER_PAGE = 60
+
 # これより多く出現する語は索引に入れない（"です" のような語は検索の手がかりにならない）。
 MAX_DF_RATIO = 0.35
 MAX_DF_FLOOR = 50
@@ -154,10 +159,11 @@ def put_varint(out: bytearray, value: int) -> None:
 # ---------------------------------------------------------------------------
 
 class Document:
-    __slots__ = ("url", "title", "description", "text", "snippet", "etag", "last_modified")
+    __slots__ = ("url", "title", "description", "text", "snippet", "etag", "last_modified", "links")
 
     def __init__(self, url: str, title: str, description: str, text: str, snippet: str,
-                 etag: str | None = None, last_modified: str | None = None):
+                 etag: str | None = None, last_modified: str | None = None,
+                 links: list[str] | None = None):
         self.url = url
         self.title = title
         self.description = description
@@ -165,11 +171,13 @@ class Document:
         self.snippet = snippet
         self.etag = etag
         self.last_modified = last_modified
+        # 同じサイト内のリンク（変更のないページでもたどれるように保存します）。
+        self.links = links or []
 
     def to_json(self) -> dict:
         return {
             "u": self.url, "t": self.title, "d": self.description, "x": self.text,
-            "s": self.snippet, "e": self.etag, "m": self.last_modified,
+            "s": self.snippet, "e": self.etag, "m": self.last_modified, "l": self.links,
         }
 
     @staticmethod
@@ -177,7 +185,7 @@ class Document:
         return Document(
             url=data.get("u", ""), title=data.get("t", ""), description=data.get("d", ""),
             text=data.get("x", ""), snippet=data.get("s", ""),
-            etag=data.get("e"), last_modified=data.get("m"),
+            etag=data.get("e"), last_modified=data.get("m"), links=data.get("l") or [],
         )
 
 
@@ -617,13 +625,33 @@ class RobotsRules:
 # ---------------------------------------------------------------------------
 
 def make_document(url: str, title: str, description: str, body: str,
-                  etag: str | None, last_modified: str | None) -> Document:
+                  etag: str | None, last_modified: str | None,
+                  links: list[str] | None = None) -> Document:
     if not description:
         description = body.replace("\n", " ")[:SNIPPET_CHARS]
     return Document(
         url=url, title=title[:200], description=description[:300], text=body[:MAX_TEXT_CHARS],
         snippet=body.replace("\n", " ")[:SNIPPET_CHARS], etag=etag, last_modified=last_modified,
+        links=links,
     )
+
+
+def same_site_links(links: list[str], domain: str, seen: set[str], limit: int) -> list[str]:
+    """同じ登録可能ドメインのリンクだけを正規化して返します。"""
+    result: list[str] = []
+    for link in links:
+        target = canonical_url(link)
+        if not target or dedupe_key(target) in seen:
+            continue
+        parts = urllib.parse.urlsplit(target)
+        if registrable_domain(parts.netloc) != domain:
+            continue
+        if parts.path.lower().endswith(SKIP_EXTENSIONS) or len(target) > 200:
+            continue
+        result.append(target)
+        if len(result) >= limit:
+            break
+    return result
 
 
 def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Document],
@@ -646,6 +674,11 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
         response = fetcher.get(url, old.etag if old else None, old.last_modified if old else None, site_delay)
         if response.status == 304 and old is not None:
             documents.append(old)
+            # 変更のないページでも、前回見つけたリンクはたどります。
+            for target in old.links:
+                if dedupe_key(target) not in seen:
+                    seen.add(dedupe_key(target))
+                    queue.append((target, depth + 1))
             continue
         if response.status != 200 or not response.body:
             continue
@@ -653,21 +686,14 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
             continue
         html = decode_html(response.body, response.content_type)
         title, description, body, links = extract(html, response.url)
-        if not title or len(body) < 80:
+        if not title or len(body) < MIN_BODY_CHARS:
             continue
         final_url = canonical_url(response.url) or url
-        documents.append(make_document(final_url, title, description, body, response.etag, response.last_modified))
-        if depth >= max_depth or len(queue) >= max_queue:
-            continue
-        for link in links:
-            target = canonical_url(link)
-            if not target or dedupe_key(target) in seen:
-                continue
-            parts = urllib.parse.urlsplit(target)
-            if registrable_domain(parts.netloc) != domain:
-                continue
-            if parts.path.lower().endswith(SKIP_EXTENSIONS) or len(target) > 200:
-                continue
+        room = max(0, max_queue - len(queue))
+        targets = same_site_links(links, domain, seen, min(room, MAX_LINKS_PER_PAGE)) if depth < max_depth else []
+        documents.append(make_document(
+            final_url, title, description, body, response.etag, response.last_modified, targets))
+        for target in targets:
             seen.add(dedupe_key(target))
             queue.append((target, depth + 1))
     return documents

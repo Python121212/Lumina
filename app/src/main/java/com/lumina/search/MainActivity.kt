@@ -216,6 +216,10 @@ class MainActivity : AppCompatActivity() {
                 showHome()
                 true
             }
+            R.id.action_new_tab -> {
+                openNewTab()
+                true
+            }
             R.id.action_reload -> {
                 reloadPage()
                 true

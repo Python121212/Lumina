@@ -9,6 +9,12 @@
         app:showAsAction="ifRoom" />
 
     <item
+        android:id="@+id/action_new_tab"
+        android:icon="@drawable/ic_add"
+        android:title="@string/new_tab"
+        app:showAsAction="ifRoom" />
+
+    <item
         android:id="@+id/action_reload"
         android:icon="@drawable/ic_refresh"
         android:title="@string/action_reload"
