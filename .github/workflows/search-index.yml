@@ -78,4 +78,4 @@ jobs:
               --prerelease \
               --target "$GITHUB_SHA"
           fi
-          gh release upload search-index dist/lumina-index.bin.gz dist/lumina-index.json --clobber
+          gh release upload search-index dist/lumina-index.bin.gz dist/lumina-index.json dist/crawl-report.json --clobber
