@@ -36,19 +36,9 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
     private val averageLength: Float
 
     private val lock = Any()
-
-    // 検索ごとに使い回す作業領域（割り当てを避けるため、足りなければ広げます）。
     private var scores = FloatArray(0)
     private var matched = IntArray(0)
     private var touched = IntArray(0)
-    private var postingOffsets = IntArray(0)
-    private var postingSizes = IntArray(0)
-    private var postingDfs = IntArray(0)
-    private var bestIds = IntArray(0)
-    private var bestScores = FloatArray(0)
-
-    /** 文書ごとの長さの正規化項（`K1 * (1 - B + B * 長さ / 平均長)`）。 */
-    private val norms: FloatArray
 
     init {
         buffer.order(ByteOrder.LITTLE_ENDIAN)
@@ -61,12 +51,6 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
         tableOffset = buffer.getInt(36)
         postingsOffset = buffer.getInt(40)
         averageLength = (buffer.getInt(44) / 100f).coerceAtLeast(1f)
-        val computed = FloatArray(documentCount.coerceAtLeast(0))
-        for (docId in computed.indices) {
-            val length = buffer.getShort(docLenOffset + docId * 2).toInt() and 0xffff
-            computed[docId] = K1 * (1f - B + B * length / averageLength)
-        }
-        norms = computed
     }
 
     /**
@@ -75,8 +59,12 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
      */
     fun search(query: String, limit: Int = DEFAULT_LIMIT): List<SearchResult> {
         if (documentCount == 0 || limit <= 0) return emptyList()
-        val terms = Tokenizer.tokens(query)
+        val terms = Tokenizer.tokens(query).distinct()
         if (terms.isEmpty()) return emptyList()
+        val postings = terms.mapNotNull { lookup(it) }
+        if (postings.isEmpty()) return emptyList()
+        // 文書数より多くは返せないので、確保する作業領域も文書数までに抑えます。
+        val top = minOf(limit, documentCount)
 
         synchronized(lock) {
             if (scores.size < documentCount) {
@@ -84,80 +72,39 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
                 matched = IntArray(documentCount)
                 touched = IntArray(documentCount)
             }
-            if (postingOffsets.size < terms.size) {
-                postingOffsets = IntArray(terms.size)
-                postingSizes = IntArray(terms.size)
-                postingDfs = IntArray(terms.size)
-            }
-            if (bestIds.size < limit) {
-                bestIds = IntArray(limit)
-                bestScores = FloatArray(limit)
-            }
             val scores = this.scores
             val matched = this.matched
             val touched = this.touched
-            val norms = this.norms
-            val offsets = this.postingOffsets
-            val sizes = this.postingSizes
-            val dfs = this.postingDfs
-            val best = this.bestIds
-            val bestScores = this.bestScores
             var touchedSize = 0
 
-            // 照会語を重複なくハッシュ表から探します。
-            var postingCount = 0
-            for (index in terms.indices) {
-                val term = terms[index]
-                var duplicate = false
-                for (previous in 0 until index) {
-                    if (terms[previous] == term) {
-                        duplicate = true
-                        break
-                    }
-                }
-                if (duplicate) continue
-                val slot = slotOf(term)
-                if (slot < 0) continue
-                offsets[postingCount] = buffer.getInt(slot + 8)
-                sizes[postingCount] = buffer.getInt(slot + 12)
-                dfs[postingCount] = buffer.getInt(slot + 16)
-                postingCount++
-            }
-            if (postingCount == 0) return emptyList()
-
-            for (index in 0 until postingCount) {
-                val df = dfs[index]
-                val idf = ln(1.0 + (documentCount - df + 0.5) / (df + 0.5)).toFloat()
-                var pos = postingsOffset + offsets[index]
-                val end = pos + sizes[index]
+            for (posting in postings) {
+                val idf = ln(1.0 + (documentCount - posting.df + 0.5) / (posting.df + 0.5)).toFloat()
+                var pos = postingsOffset + posting.offset
+                val end = pos + posting.size
                 var docId = 0
                 while (pos < end) {
-                    var byte = buffer.get(pos++).toInt() and 0xff
-                    var value = byte and 0x7f
-                    if (byte >= 0x80) {
-                        var shift = 7
-                        while (true) {
-                            byte = buffer.get(pos++).toInt() and 0xff
-                            value = value or ((byte and 0x7f) shl shift)
-                            if (byte < 0x80) break
-                            shift += 7
-                        }
+                    var value = 0
+                    var shift = 0
+                    while (true) {
+                        val byte = buffer.get(pos++).toInt() and 0xff
+                        value = value or ((byte and 0x7f) shl shift)
+                        if (byte < 0x80) break
+                        shift += 7
                     }
                     docId += value
-                    byte = buffer.get(pos++).toInt() and 0xff
-                    var frequency = byte and 0x7f
-                    if (byte >= 0x80) {
-                        var shift = 7
-                        while (true) {
-                            byte = buffer.get(pos++).toInt() and 0xff
-                            frequency = frequency or ((byte and 0x7f) shl shift)
-                            if (byte < 0x80) break
-                            shift += 7
-                        }
+                    var frequency = 0
+                    shift = 0
+                    while (true) {
+                        val byte = buffer.get(pos++).toInt() and 0xff
+                        frequency = frequency or ((byte and 0x7f) shl shift)
+                        if (byte < 0x80) break
+                        shift += 7
                     }
                     if (docId < 0 || docId >= documentCount) break
+                    val length = buffer.getShort(docLenOffset + docId * 2).toInt() and 0xffff
+                    val norm = K1 * (1f - B + B * length / averageLength)
                     val tf = frequency.toFloat()
-                    val score = idf * (tf * (K1 + 1f)) / (tf + norms[docId])
+                    val score = idf * (tf * (K1 + 1f)) / (tf + norm)
                     if (matched[docId] == 0) touched[touchedSize++] = docId
                     matched[docId]++
                     scores[docId] += score
@@ -165,16 +112,18 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
             }
 
             // スコアの高い順に limit 件だけ残します（挿入ソート）。
+            val best = IntArray(top)
+            val bestScores = FloatArray(top)
             var bestSize = 0
-            val total = postingCount.toFloat()
+            val total = postings.size.toFloat()
             for (i in 0 until touchedSize) {
                 val docId = touched[i]
                 val coordination = matched[docId] / total
                 val score = scores[docId] * coordination * sqrt(coordination)
                 scores[docId] = 0f
                 matched[docId] = 0
-                if (bestSize == limit && score <= bestScores[bestSize - 1]) continue
-                var insert = minOf(bestSize, limit - 1)
+                if (bestSize == top && score <= bestScores[bestSize - 1]) continue
+                var insert = minOf(bestSize, top - 1)
                 while (insert > 0 && bestScores[insert - 1] < score) {
                     bestScores[insert] = bestScores[insert - 1]
                     best[insert] = best[insert - 1]
@@ -182,7 +131,7 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
                 }
                 bestScores[insert] = score
                 best[insert] = docId
-                if (bestSize < limit) bestSize++
+                if (bestSize < top) bestSize++
             }
 
             val results = ArrayList<SearchResult>(bestSize)
@@ -223,20 +172,24 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
         return "…" + text.substring(index - EXCERPT_LEAD)
     }
 
-    /** [term] を含むハッシュ表の枠の位置を返します（見つからない場合は -1）。 */
-    private fun slotOf(term: String): Int {
-        if (tableSize <= 0) return -1
+    private fun lookup(term: String): Posting? {
+        if (tableSize <= 0) return null
         val hash = Tokenizer.hash(term)
         val mask = tableSize - 1
         var slot = (hash and mask.toLong()).toInt()
         for (attempt in 0 until tableSize) {
             val base = tableOffset + slot * SLOT_SIZE
-            if (buffer.getInt(base + 16) == 0) return -1
-            if (buffer.getLong(base) == hash) return base
+            val df = buffer.getInt(base + 16)
+            if (df == 0) return null
+            if (buffer.getLong(base) == hash) {
+                return Posting(buffer.getInt(base + 8), buffer.getInt(base + 12), df)
+            }
             slot = (slot + 1) and mask
         }
-        return -1
+        return null
     }
+
+    private class Posting(val offset: Int, val size: Int, val df: Int)
 
     private class Cursor(var pos: Int) {
         fun varint(buffer: ByteBuffer): Int {
