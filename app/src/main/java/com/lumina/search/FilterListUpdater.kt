@@ -24,7 +24,10 @@ import java.util.zip.GZIPInputStream
  *
  * ネットワークを使うため、バックグラウンドスレッドから呼び出してください。
  */
-class FilterListUpdater(context: Context) {
+class FilterListUpdater(
+    context: Context,
+    private val lists: List<FilterListInfo> = FilterCatalog.LISTS
+) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -41,14 +44,14 @@ class FilterListUpdater(context: Context) {
     /** 更新の結果。 */
     class UpdateResult(val updated: Int, val unchanged: Int, val failed: Int)
 
-    fun statuses(): List<ListStatus> = FilterCatalog.LISTS.map { info ->
+    fun statuses(): List<ListStatus> = lists.map { info ->
         val file = fileOf(info)
         val exists = file.exists()
         ListStatus(info, exists, if (exists) file.length() else 0L, prefs.getLong(KEY_UPDATED + info.id, 0L))
     }
 
     /** 1 件でも保存済みのリストがあるかを返します。 */
-    fun hasLists(): Boolean = FilterCatalog.LISTS.any { fileOf(it).exists() }
+    fun hasLists(): Boolean = lists.any { fileOf(it).exists() }
 
     /** 前回の取得から十分な時間が経っているかを返します。 */
     fun isStale(): Boolean {
@@ -58,7 +61,7 @@ class FilterListUpdater(context: Context) {
     }
 
     /** 保存済みのリストのテキストを返します（未取得のものは含みません）。 */
-    fun cachedTexts(): List<String> = FilterCatalog.LISTS.mapNotNull { info ->
+    fun cachedTexts(): List<String> = lists.mapNotNull { info ->
         val file = fileOf(info)
         if (!file.exists()) {
             null
@@ -78,11 +81,11 @@ class FilterListUpdater(context: Context) {
      */
     fun update(unmeteredOnly: Boolean): UpdateResult {
         prefs.edit().putLong(KEY_LAST_ATTEMPT, System.currentTimeMillis()).apply()
-        if (!isOnline(unmeteredOnly)) return UpdateResult(0, 0, FilterCatalog.LISTS.size)
+        if (!isOnline(unmeteredOnly)) return UpdateResult(0, 0, lists.size)
         var updated = 0
         var unchanged = 0
         var failed = 0
-        for (info in FilterCatalog.LISTS) {
+        for (info in lists) {
             when (download(info)) {
                 DOWNLOADED -> updated++
                 NOT_MODIFIED -> unchanged++
@@ -121,15 +124,9 @@ class FilterListUpdater(context: Context) {
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) return NOT_MODIFIED
             if (code != HttpURLConnection.HTTP_OK) return FAILED
 
-            val raw = connection.inputStream
-            val input: InputStream = if (connection.contentEncoding?.equals("gzip", ignoreCase = true) == true) {
-                GZIPInputStream(BufferedInputStream(raw))
-            } else {
-                BufferedInputStream(raw)
-            }
             if (!directory.exists()) directory.mkdirs()
             val temp = File(directory, info.id + ".tmp")
-            val bytes = input.use { source ->
+            val bytes = decoded(connection.inputStream).use { source ->
                 FileOutputStream(temp).use { target -> copyLimited(source, target) }
             }
             if (bytes < 0 || !FilterCatalog.looksLikeFilterList(temp.readText())) {
@@ -152,6 +149,16 @@ class FilterListUpdater(context: Context) {
         } finally {
             connection?.disconnect()
         }
+    }
+
+    /** gzip 圧縮されたレスポンスを、形式を確かめてから展開します。 */
+    private fun decoded(input: InputStream): InputStream {
+        val buffered = BufferedInputStream(input)
+        buffered.mark(2)
+        val first = buffered.read()
+        val second = buffered.read()
+        buffered.reset()
+        return if (first == 0x1f && second == 0x8b) GZIPInputStream(buffered) else buffered
     }
 
     /** [MAX_BYTES] を超える場合は -1 を返します。 */

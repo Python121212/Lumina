@@ -1047,7 +1047,14 @@ class MainActivity : AppCompatActivity() {
                 binding.resultsEmpty.text = getString(R.string.index_not_installed)
                 return@launch
             }
-            val results = withContext(Dispatchers.Default) { index.search(query, MAX_LOCAL_RESULTS) }
+            val results = withContext(Dispatchers.Default) {
+                try {
+                    index.search(query, MAX_LOCAL_RESULTS)
+                } catch (e: RuntimeException) {
+                    // インデックスが壊れている場合は、空の結果を表示します。
+                    emptyList()
+                }
+            }
             resultsAdapter.submit(results)
             binding.resultsStatus.text = getString(R.string.results_status, results.size, index.documentCount)
             binding.resultsEmpty.isVisible = results.isEmpty()
