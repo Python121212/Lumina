@@ -63,6 +63,8 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
         if (terms.isEmpty()) return emptyList()
         val postings = terms.mapNotNull { lookup(it) }
         if (postings.isEmpty()) return emptyList()
+        // 文書数より多くは返せないので、確保する作業領域も文書数までに抑えます。
+        val top = minOf(limit, documentCount)
 
         synchronized(lock) {
             if (scores.size < documentCount) {
@@ -110,8 +112,8 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
             }
 
             // スコアの高い順に limit 件だけ残します（挿入ソート）。
-            val best = IntArray(limit)
-            val bestScores = FloatArray(limit)
+            val best = IntArray(top)
+            val bestScores = FloatArray(top)
             var bestSize = 0
             val total = postings.size.toFloat()
             for (i in 0 until touchedSize) {
@@ -120,8 +122,8 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
                 val score = scores[docId] * coordination * sqrt(coordination)
                 scores[docId] = 0f
                 matched[docId] = 0
-                if (bestSize == limit && score <= bestScores[bestSize - 1]) continue
-                var insert = minOf(bestSize, limit - 1)
+                if (bestSize == top && score <= bestScores[bestSize - 1]) continue
+                var insert = minOf(bestSize, top - 1)
                 while (insert > 0 && bestScores[insert - 1] < score) {
                     bestScores[insert] = bestScores[insert - 1]
                     best[insert] = best[insert - 1]
@@ -129,7 +131,7 @@ class SearchIndex private constructor(private val buffer: ByteBuffer) {
                 }
                 bestScores[insert] = score
                 best[insert] = docId
-                if (bestSize < limit) bestSize++
+                if (bestSize < top) bestSize++
             }
 
             val results = ArrayList<SearchResult>(bestSize)

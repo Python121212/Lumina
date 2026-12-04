@@ -72,6 +72,16 @@ class MainActivity : AppCompatActivity() {
     private var showingHome = true
     private var showingResults = false
     private var suggestJob: Job? = null
+
+    /** 入力途中のキーワードに対する補完候補のキャッシュ（メインスレッドからのみ触ります）。 */
+    private val suggestionCache = object : LinkedHashMap<String, List<String>>(
+        SUGGESTION_CACHE_SIZE + 1,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>): Boolean =
+            size > SUGGESTION_CACHE_SIZE
+    }
     private var suppressTextWatcher = false
 
     /** タブの一覧と、表示中のタブの位置。 */
@@ -353,6 +363,12 @@ class MainActivity : AppCompatActivity() {
                     binding.progressBar.isVisible = true
                 }
 
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    // 最初の描画が終わった時点で進捗バーを隠します（読み込み完了を待たない）。
+                    if (showingHome || showingResults) return
+                    binding.progressBar.isVisible = false
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (showingHome || showingResults) return
                     binding.progressBar.isVisible = false
@@ -380,7 +396,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     if (title.isNullOrBlank() || showingHome || showingResults) return
                     currentTab().title = title
-                    refreshTabStrip()
+                    updateActiveTabTitle()
                 }
             }
             setDownloadListener { url, _, _, _, _ -> openExternally(url) }
@@ -651,6 +667,12 @@ class MainActivity : AppCompatActivity() {
             binding.suggestionsList.isVisible = false
             return
         }
+        // 同じキーワードの候補が手元にあれば、通信せずすぐに表示します。
+        val cached = suggestionCache[query]
+        if (cached != null) {
+            showSuggestions(cached)
+            return
+        }
         suggestJob = lifecycleScope.launch {
             delay(SUGGESTION_DELAY_MS)
             val items = withContext(Dispatchers.IO) { fetchSuggestions(query) }
@@ -658,6 +680,7 @@ class MainActivity : AppCompatActivity() {
             val stillEditing = binding.searchEditText.hasFocus() &&
                 binding.searchEditText.text?.toString()?.trim() == query
             if (stillEditing && items.isNotEmpty()) {
+                suggestionCache[query] = items
                 showSuggestions(items)
             } else {
                 binding.suggestionsList.isVisible = false
@@ -801,11 +824,16 @@ class MainActivity : AppCompatActivity() {
         if (adBlocker.isHostAllowed(host)) return
         view.evaluateJavascript(CosmeticInjector.COLLECT_SCRIPT) { result ->
             if (hostOf(view.url) != host) return@evaluateJavascript
-            val keys = CosmeticInjector.parseKeys(result) ?: return@evaluateJavascript
-            val selectors = adBlocker.selectorsFor(host, keys.classes, keys.ids, keys.tags)
-            val css = CosmeticInjector.buildCss(selectors)
-            if (css.isEmpty()) return@evaluateJavascript
-            view.evaluateJavascript(CosmeticInjector.injectScript(css), null)
+            lifecycleScope.launch {
+                // 集めたキーの解析とセレクタの照合は重いので、UI スレッド之外で行います。
+                val css = withContext(Dispatchers.Default) {
+                    val keys = CosmeticInjector.parseKeys(result) ?: return@withContext ""
+                    val selectors = adBlocker.selectorsFor(host, keys.classes, keys.ids, keys.tags)
+                    CosmeticInjector.buildCss(selectors)
+                }
+                if (css.isEmpty() || hostOf(view.url) != host) return@launch
+                view.evaluateJavascript(CosmeticInjector.injectScript(css), null)
+            }
         }
         if (!secondPass) {
             val runnable = Runnable { injectAdBlockCss(view, url, secondPass = true) }
@@ -911,6 +939,14 @@ class MainActivity : AppCompatActivity() {
             chip.setOnCloseIconClickListener { closeTab(index) }
             binding.tabStrip.addView(chip)
         }
+    }
+
+    /** 表示中のタブのタイトルだけ更新します（タブの並びは作り直しません）。 */
+    private fun updateActiveTabTitle() {
+        if (tabs.size <= 1) return
+        val chip = binding.tabStrip.getChildAt(activeTab) as? Chip ?: return
+        val title = tabTitle(currentTab()).take(TAB_TITLE_LENGTH)
+        if (chip.text != title) chip.text = title
     }
 
     private fun openNewTab() {
@@ -1161,6 +1197,7 @@ class MainActivity : AppCompatActivity() {
         const val MIN_SUGGESTION_LENGTH = 2
         const val SUGGESTION_DELAY_MS = 250L
         const val MAX_SUGGESTIONS = 8
+        const val SUGGESTION_CACHE_SIZE = 64
         const val STATE_TAB_COUNT = "tab_count"
         const val STATE_ACTIVE_TAB = "active_tab"
         const val KIND_HOME = 0
