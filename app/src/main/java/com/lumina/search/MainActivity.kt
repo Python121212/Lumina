@@ -21,6 +21,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -43,6 +44,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.lumina.search.databinding.ActivityMainBinding
+import com.lumina.search.filter.ResourceTypes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -69,7 +71,10 @@ class MainActivity : AppCompatActivity() {
     private var suggestJob: Job? = null
     private var suppressTextWatcher = false
 
-    private val adBlocker = AdBlocker()
+    private val adBlocker by lazy { AdBlocker(this) }
+
+    /** 2 回目の要素非表示の注入（動的に追加される広告向け）。 */
+    private var cosmeticSecondPass: Runnable? = null
 
     /** 現在表示しているページのホスト（shouldInterceptRequest から参照するため volatile）。 */
     @Volatile
@@ -113,10 +118,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         binding.webView.onResume()
+        binding.webView.resumeTimers()
     }
 
     override fun onPause() {
         binding.webView.onPause()
+        // バックグラウンドではタイマーとアニメーションを止めて、電池と CPU を節約します。
+        binding.webView.pauseTimers()
         super.onPause()
     }
 
@@ -128,6 +136,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         suggestJob?.cancel()
+        cosmeticSecondPass?.let { binding.webView.removeCallbacks(it) }
+        cosmeticSecondPass = null
         binding.webView.stopLoading()
         binding.webView.destroy()
         super.onDestroy()
@@ -193,6 +203,10 @@ class MainActivity : AppCompatActivity() {
                 showCustomRulesDialog()
                 true
             }
+            R.id.action_update_filters -> {
+                updateFilterLists()
+                true
+            }
             else -> super.onOptionsItemSelected(item)
         }
     }
@@ -227,6 +241,19 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = true
+                // 描画と通信を軽くする設定
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+                setGeolocationEnabled(false)
+                cacheMode = WebSettings.LOAD_DEFAULT
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                defaultTextEncodingName = "UTF-8"
+                offscreenPreRaster = true
+            }
+            overScrollMode = View.OVER_SCROLL_NEVER
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // レンダラープロセスを通常の優先度で維持し、バックグラウンドで終了されにくくします。
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
@@ -252,11 +279,14 @@ class MainActivity : AppCompatActivity() {
                         return null
                     }
                     if (!prefs.adBlockEnabled) return null
-                    if (!adBlocker.shouldBlock(url, false, pageHost)) return null
-                    return blockedResponse(request, url)
+                    val type = ResourceTypes.guess(url, request.requestHeaders)
+                    if (!adBlocker.shouldBlock(url, false, pageHost, type)) return null
+                    return blockedResponse(url, type)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    cosmeticSecondPass?.let { binding.webView.removeCallbacks(it) }
+                    cosmeticSecondPass = null
                     if (url != null && url == view?.url) {
                         // ページ本体の読み込み（iframe では呼ばれない）
                         pageHost = hostOf(url)
@@ -271,7 +301,7 @@ class MainActivity : AppCompatActivity() {
                     if (showingHome) return
                     binding.progressBar.isVisible = false
                     updateBlockedSubtitle()
-                    injectAdBlockCss(view)
+                    injectAdBlockCss(view, url)
                 }
 
                 override fun onReceivedError(
@@ -640,13 +670,24 @@ class MainActivity : AppCompatActivity() {
     // region ad blocking
 
     private fun reloadAdBlockRules() {
-        val (customHosts, customPaths) = AdBlockRules.parseCustomRules(prefs.customBlockRules)
-        adBlocker.updateRules(
-            hosts = AdBlockRules.defaultHosts + customHosts,
-            paths = AdBlockRules.defaultPaths + customPaths,
-            segments = AdBlockRules.defaultSegments,
-            allowedHosts = prefs.allowedHosts
-        )
+        adBlocker.refresh()
+    }
+
+    /** フィルタリストを取得して、最新の内容に差し替えます。 */
+    private fun updateFilterLists() {
+        lifecycleScope.launch {
+            toast(R.string.filters_updating)
+            val result = withContext(Dispatchers.IO) { adBlocker.updateLists() }
+            val count = adBlocker.networkRuleCount()
+            when {
+                result.updated > 0 -> {
+                    toast(R.string.filters_updated, count)
+                    reloadCurrentPage()
+                }
+                result.failed == 0 -> toast(R.string.filters_unchanged, count)
+                else -> toast(R.string.filters_failed)
+            }
+        }
     }
 
     /** ブロックした件数をツールバーのサブタイトルに表示します。 */
@@ -655,29 +696,43 @@ class MainActivity : AppCompatActivity() {
         supportActionBar?.subtitle = if (count > 0) getString(R.string.blocked_count, count) else null
     }
 
-    /** ページ内の広告要素を隠すスタイルを注入します。 */
-    private fun injectAdBlockCss(view: WebView?) {
+    /**
+     * ページ内の広告要素を隠すスタイルを注入します。
+     *
+     * ページにある class / id / タグ名を調べ、そのページで有効なセレクタだけを注入します。
+     * 読み込み後に追加される広告のため、少し遅れて 2 回目を行います。
+     */
+    private fun injectAdBlockCss(view: WebView?, url: String?, secondPass: Boolean = false) {
         if (view == null || !prefs.adBlockEnabled) return
-        val host = hostOf(view.url) ?: return
+        val host = hostOf(url) ?: return
+        if (hostOf(view.url) != host) return
         if (adBlocker.isHostAllowed(host)) return
-        view.evaluateJavascript(AdBlockRules.cosmeticScript, null)
+        view.evaluateJavascript(CosmeticInjector.COLLECT_SCRIPT) { result ->
+            if (hostOf(view.url) != host) return@evaluateJavascript
+            val keys = CosmeticInjector.parseKeys(result) ?: return@evaluateJavascript
+            val selectors = adBlocker.selectorsFor(host, keys.classes, keys.ids, keys.tags)
+            val css = CosmeticInjector.buildCss(selectors)
+            if (css.isEmpty()) return@evaluateJavascript
+            view.evaluateJavascript(CosmeticInjector.injectScript(css), null)
+        }
+        if (!secondPass) {
+            val runnable = Runnable { injectAdBlockCss(view, url, secondPass = true) }
+            cosmeticSecondPass = runnable
+            view.postDelayed(runnable, COSMETIC_SECOND_PASS_MS)
+        }
     }
 
     /** ブロックしたリクエストの代わりに返す空のレスポンス。 */
-    private fun blockedResponse(request: WebResourceRequest, url: String): WebResourceResponse {
-        val path = url.substringBefore('?').substringBefore('#').lowercase()
-        val accept = request.requestHeaders?.entries
-            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
-            ?.value
-            .orEmpty()
-        return when {
-            accept.contains("image/") || IMAGE_EXTENSIONS.any { path.endsWith(it) } ->
-                WebResourceResponse("image/gif", null, ByteArrayInputStream(TRANSPARENT_GIF))
-            path.endsWith(".js") ->
-                WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-            else ->
-                WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+    private fun blockedResponse(url: String, type: Int): WebResourceResponse {
+        val resolved = if (type == ResourceTypes.UNKNOWN) ResourceTypes.guess(url, null) else type
+        val (mimeType, body) = when (resolved) {
+            ResourceTypes.IMAGE -> "image/gif" to TRANSPARENT_GIF
+            ResourceTypes.SCRIPT -> "application/javascript" to EMPTY_BODY
+            ResourceTypes.STYLESHEET -> "text/css" to EMPTY_BODY
+            ResourceTypes.SUBDOCUMENT -> "text/html" to EMPTY_BODY
+            else -> "text/plain" to EMPTY_BODY
         }
+        return WebResourceResponse(mimeType, "UTF-8", ByteArrayInputStream(body))
     }
 
     /** 表示中のサイトについて、広告ブロックの許可 / ブロックを切り替えます。 */
@@ -814,13 +869,14 @@ class MainActivity : AppCompatActivity() {
     // endregion
 
     private companion object {
-        const val APP_VERSION = "1.1.0"
+        const val APP_VERSION = "1.2.0"
+        const val COSMETIC_SECOND_PASS_MS = 2500L
+        val EMPTY_BODY = ByteArray(0)
         const val MIN_SUGGESTION_LENGTH = 2
         const val SUGGESTION_DELAY_MS = 250L
         const val MAX_SUGGESTIONS = 8
         const val STATE_LAST_QUERY = "last_query"
         val URL_PATTERN = Regex("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(:\\d+)?(/.*)?$")
-        val IMAGE_EXTENSIONS = listOf(".gif", ".png", ".jpg", ".jpeg", ".webp")
 
         /** 1x1 の透明 GIF（ブロックした画像の代わりに返します）。 */
         val TRANSPARENT_GIF: ByteArray = Base64.decode(

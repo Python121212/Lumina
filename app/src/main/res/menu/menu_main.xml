@@ -46,6 +46,12 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_update_filters"
+        android:icon="@drawable/ic_refresh"
+        android:title="@string/action_update_filters"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_clear_history"
         android:title="@string/clear_history"
         app:showAsAction="never" />

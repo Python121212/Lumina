@@ -26,7 +26,12 @@
     <string name="adblock_on">広告ブロック: ON</string>
     <string name="adblock_off">広告ブロック: OFF</string>
     <string name="custom_rules_title">カスタムブロックルール</string>
-    <string name="custom_rules_hint">1 行に 1 つ：ドメイン（ads.example.com）または URL の一部（/ads/banner）</string>
+    <string name="custom_rules_hint">1 行に 1 つ：ドメイン（ads.example.com）、URL の一部（/ads/banner）、または EasyList 形式のルール（||example.com^$third-party、##.ad-banner）</string>
+    <string name="action_update_filters">フィルタリストを更新</string>
+    <string name="filters_updating">フィルタリストを更新しています…</string>
+    <string name="filters_updated">フィルタリストを更新しました（%1$d 件のルール）</string>
+    <string name="filters_unchanged">フィルタリストは最新です（%1$d 件のルール）</string>
+    <string name="filters_failed">フィルタリストを更新できませんでした</string>
     <string name="rules_saved">ルールを保存しました</string>
     <string name="site_allowed">%1$s では広告を許可します</string>
     <string name="site_blocked">%1$s では広告をブロックします</string>

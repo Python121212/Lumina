@@ -27,7 +27,12 @@
     <string name="adblock_on">Ad blocking is ON</string>
     <string name="adblock_off">Ad blocking is OFF</string>
     <string name="custom_rules_title">Custom block rules</string>
-    <string name="custom_rules_hint">One rule per line: a domain (ads.example.com) or part of a URL (/ads/banner)</string>
+    <string name="custom_rules_hint">One rule per line: a domain (ads.example.com), part of a URL (/ads/banner), or an EasyList rule (||example.com^$third-party, ##.ad-banner)</string>
+    <string name="action_update_filters">Update filter lists</string>
+    <string name="filters_updating">Updating filter lists…</string>
+    <string name="filters_updated">Filter lists updated (%1$d rules)</string>
+    <string name="filters_unchanged">Filter lists are up to date (%1$d rules)</string>
+    <string name="filters_failed">Could not update the filter lists</string>
     <string name="rules_saved">Rules saved</string>
     <string name="site_allowed">Ads are allowed on %1$s</string>
     <string name="site_blocked">Ads are blocked on %1$s</string>
