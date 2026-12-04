@@ -15,6 +15,12 @@ enum class SearchEngine(
     val label: String,
     private val searchUrl: (String) -> String
 ) {
+    /** 端末内のインデックスを検索する独自のエンジン。 */
+    LUMINA(
+        "lumina",
+        "Lumina",
+        { "" }
+    ),
     GOOGLE(
         "google",
         "Google",
@@ -60,6 +66,10 @@ enum class SearchEngine(
     );
 
     fun buildSearchUrl(query: String): String = searchUrl(query)
+
+    /** 端末内で検索するエンジンか（検索結果の URL を持たない）。 */
+    val isLocal: Boolean
+        get() = this == LUMINA
 
     companion object {
         fun fromId(id: String): SearchEngine = entries.firstOrNull { it.id == id } ?: GOOGLE

@@ -38,4 +38,13 @@
     <string name="site_blocked">Ads are blocked on %1$s</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
+    <string name="new_tab">New tab</string>
+    <string name="results_status">%1$d results · %2$d pages indexed</string>
+    <string name="results_empty">No results found</string>
+    <string name="index_not_installed">The search index is not installed yet. Tap Update to download it.</string>
+    <string name="update_index">Update</string>
+    <string name="index_updating">Updating the search index…</string>
+    <string name="index_updated">Search index updated (%1$d pages)</string>
+    <string name="index_unchanged">The search index is up to date</string>
+    <string name="index_failed">Could not update the search index</string>
 </resources>

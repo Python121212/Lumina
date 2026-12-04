@@ -1,0 +1,81 @@
+name: Search index
+
+on:
+  schedule:
+    # 毎日 04:17（JST）に実行します。
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: 'シードから取得する最大ページ数'
+        required: false
+        default: '12000'
+      wiki_ja:
+        description: '日本語版 Wikipedia の記事数'
+        required: false
+        default: '6000'
+      wiki_en:
+        description: '英語版 Wikipedia の記事数'
+        required: false
+        default: '3000'
+
+concurrency:
+  group: search-index
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  crawl:
+    name: Crawl and publish the index
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # 前回取得したページの状態（ETag / Last-Modified）を復元し、変更のないページは再取得しません。
+      - name: Restore crawl state
+        uses: actions/cache@v6
+        with:
+          path: search-engine/state
+          key: search-state-${{ github.run_id }}
+          restore-keys: |
+            search-state-
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s search-engine -p "test_*.py"
+
+      - name: Crawl and build the index
+        run: |
+          python3 search-engine/crawler.py \
+            --out dist \
+            --state search-engine/state/state.jsonl.gz \
+            --max-pages "${{ inputs.max_pages || '12000' }}" \
+            --wiki-ja "${{ inputs.wiki_ja || '6000' }}" \
+            --wiki-en "${{ inputs.wiki_en || '3000' }}"
+
+      - name: Upload index artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumina-search-index
+          path: dist/
+          retention-days: 14
+
+      # インデックスは Releases の search-index タグ（-prerelease）へ公開します。
+      # アプリはこの URL からダウンロードします。
+      - name: Publish to the search-index release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view search-index >/dev/null 2>&1; then
+            gh release create search-index \
+              --title "Lumina search index" \
+              --notes "検索インデックスです。GitHub Actions のクローラーが自動で更新します。" \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi
+          gh release upload search-index dist/lumina-index.bin.gz dist/lumina-index.json --clobber
