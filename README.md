@@ -32,7 +32,7 @@ Android 用の検索エンジンアプリです。キーワードを入力する
 `lumina-search-vX.Y.Z.apk` をダウンロードし、Android 端末でインストールしてください。
 
 - 対応 OS: Android 7.0 (API 24) 以降
-- 署名: v1.0.1 以降はリリース用の鍵で署名しています。
+- 署名: v1.2.0 以降はリリース用の鍵で署名しています。
   v1.0.0 はデバッグ鍵で署名した試作版のため、インストール済みの場合は一度アンインストールしてください
   （署名が異なるため上書きインストールはできません）。
 
@@ -67,13 +67,13 @@ lumina.key.password=...
 
 ## 自動ビルドと Releases への公開
 
-`main` ブランチへ push すると、GitHub Actions
+`main` ブランチへ push するか、`main` で Actions の「Build APK」を手動実行すると、GitHub Actions
 （[`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)）がリリース APK をビルドし、
 GitHub Releases に `lumina-search-v{versionName}.apk` として公開します。
 
 - バージョンは `app/build.gradle.kts` の `versionName` で決まります
 - リリース APK は R8 で難読化・最適化され、不要なリソースも削除されます
-- `main` への push ではリリース鍵で署名します。プルリクエストのビルドはデバッグ鍵で署名し、
+- `main` への push と `main` での手動実行ではリリース鍵で署名します。プルリクエストのビルドはデバッグ鍵で署名し、
   Releases には公開しません
 - リリース鍵のシークレットが未設定の場合は、デバッグ鍵でビルドし、Releases への公開もスキップします
 

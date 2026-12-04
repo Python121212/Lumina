@@ -147,10 +147,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # main への push 時に APK を GitHub Releases へ公開します。
+      # main への push と、main での手動実行で APK を GitHub Releases へ公開します。
       # リリース署名鍵が設定されていない場合は公開しません (デバッグ鍵で署名した APK を誤って公開しないため)。
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.signing.outputs.configured == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.signing.outputs.configured == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.apk.outputs.tag }}
