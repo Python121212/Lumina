@@ -655,11 +655,13 @@ def same_site_links(links: list[str], domain: str, seen: set[str], limit: int) -
 
 
 def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Document],
-               max_depth: int = 2, max_queue: int = 400) -> list[Document]:
+               max_depth: int = 2, max_queue: int = 400,
+               stats: dict[str, int] | None = None) -> list[Document]:
     """1 サイトを取得します。robots.txt を守り、同じ登録可能ドメイン内だけをたどります。"""
     canonical = canonical_url(seed)
     if not canonical:
         return []
+    counts = {"fetched": 0, "ok": 0, "not_modified": 0, "failed": 0, "disallowed": 0, "rejected": 0}
     domain = registrable_domain(urllib.parse.urlsplit(canonical).netloc)
     robots = fetcher.robots(canonical)
     site_delay = max(fetcher.delay, min(5.0, robots.crawl_delay() or 0.0))
@@ -669,10 +671,13 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
     while queue and len(documents) < budget:
         url, depth = queue.popleft()
         if not robots.allowed(url):
+            counts["disallowed"] += 1
             continue
         old = prior.get(url)
         response = fetcher.get(url, old.etag if old else None, old.last_modified if old else None, site_delay)
+        counts["fetched"] += 1
         if response.status == 304 and old is not None:
+            counts["not_modified"] += 1
             documents.append(old)
             # 変更のないページでも、前回見つけたリンクはたどります。
             for target in old.links:
@@ -681,13 +686,17 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
                     queue.append((target, depth + 1))
             continue
         if response.status != 200 or not response.body:
+            counts["failed"] += 1
             continue
         if "html" not in response.content_type.lower():
+            counts["rejected"] += 1
             continue
         html = decode_html(response.body, response.content_type)
         title, description, body, links = extract(html, response.url)
         if not title or len(body) < MIN_BODY_CHARS:
+            counts["rejected"] += 1
             continue
+        counts["ok"] += 1
         final_url = canonical_url(response.url) or url
         room = max(0, max_queue - len(queue))
         targets = same_site_links(links, domain, seen, min(room, MAX_LINKS_PER_PAGE)) if depth < max_depth else []
@@ -696,6 +705,8 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
         for target in targets:
             seen.add(dedupe_key(target))
             queue.append((target, depth + 1))
+    if stats is not None:
+        stats.update(counts)
     return documents
 
 
@@ -823,22 +834,28 @@ def main() -> int:
     parser.add_argument("--max-pages", type=int, default=12000, help="シードから取得する最大ページ数")
     parser.add_argument("--wiki-ja", type=int, default=6000)
     parser.add_argument("--wiki-en", type=int, default=3000)
-    parser.add_argument("--wiki-days", type=int, default=7)
+    parser.add_argument("--wiki-days", type=int, default=30)
     args = parser.parse_args()
 
     fetcher = Fetcher(delay=args.delay)
     prior = load_state(args.state)
     print(f"state: {len(prior)} documents", flush=True)
 
+    started = time.monotonic()
     documents: list[Document] = []
+    report: dict = {"sites": []}
     if args.wiki_ja > 0:
         titles = wikipedia_titles(fetcher, "ja", args.wiki_days, args.wiki_ja)
         print(f"wikipedia ja: {len(titles)} titles", flush=True)
-        documents.extend(wikipedia_documents(fetcher, "ja", titles))
+        found = wikipedia_documents(fetcher, "ja", titles)
+        report["wikipedia_ja"] = {"titles": len(titles), "documents": len(found)}
+        documents.extend(found)
     if args.wiki_en > 0:
         titles = wikipedia_titles(fetcher, "en", args.wiki_days, args.wiki_en)
         print(f"wikipedia en: {len(titles)} titles", flush=True)
-        documents.extend(wikipedia_documents(fetcher, "en", titles))
+        found = wikipedia_documents(fetcher, "en", titles)
+        report["wikipedia_en"] = {"titles": len(titles), "documents": len(found)}
+        documents.extend(found)
     print(f"wikipedia: {len(documents)} documents", flush=True)
 
     seeds = read_seeds(args.seeds) if os.path.exists(args.seeds) else []
@@ -851,15 +868,18 @@ def main() -> int:
                 break
             budget = min(budget, remaining)
             remaining -= budget
-            futures[pool.submit(crawl_site, url, budget, fetcher, prior)] = url
+            stats: dict[str, int] = {}
+            futures[pool.submit(crawl_site, url, budget, fetcher, prior, 2, 400, stats)] = (url, stats)
         for future in as_completed(futures):
-            url = futures[future]
+            url, stats = futures[future]
             try:
                 found = future.result()
             except Exception as error:  # noqa: BLE001
                 print(f"site failed: {url}: {error}", flush=True)
+                report["sites"].append({"seed": url, "error": str(error)})
                 continue
             crawled.extend(found)
+            report["sites"].append({"seed": url, "pages": len(found), **stats})
             print(f"site: {url} -> {len(found)} pages", flush=True)
     documents.extend(crawled)
     documents = dedupe(documents)
@@ -869,6 +889,12 @@ def main() -> int:
         return 1
 
     manifest = write_outputs(documents, args.out)
+    report["documents"] = len(documents)
+    report["bytes"] = manifest["bytes"]
+    report["seconds"] = int(time.monotonic() - started)
+    report["sites"].sort(key=lambda site: -site.get("pages", 0))
+    with open(os.path.join(args.out, "crawl-report.json"), "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=1)
     # Wikipedia の記事は毎回 API で取得し直すので、状態には保存しません。
     save_state(args.state, [d for d in documents if "wikipedia.org" not in d.url])
     print(json.dumps(manifest, ensure_ascii=False), flush=True)
