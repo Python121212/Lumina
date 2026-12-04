@@ -656,12 +656,17 @@ def same_site_links(links: list[str], domain: str, seen: set[str], limit: int) -
 
 def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Document],
                max_depth: int = 2, max_queue: int = 400,
-               stats: dict[str, int] | None = None) -> list[Document]:
+               stats: dict | None = None) -> list[Document]:
     """1 サイトを取得します。robots.txt を守り、同じ登録可能ドメイン内だけをたどります。"""
     canonical = canonical_url(seed)
     if not canonical:
         return []
     counts = {"fetched": 0, "ok": 0, "not_modified": 0, "failed": 0, "disallowed": 0, "rejected": 0}
+    # 失敗・不採用の理由（HTTP ステータスなど）。レポートで原因が分かるように残します。
+    reasons: dict[str, int] = {}
+
+    def note(reason: str) -> None:
+        reasons[reason] = reasons.get(reason, 0) + 1
     domain = registrable_domain(urllib.parse.urlsplit(canonical).netloc)
     robots = fetcher.robots(canonical)
     site_delay = max(fetcher.delay, min(5.0, robots.crawl_delay() or 0.0))
@@ -687,14 +692,17 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
             continue
         if response.status != 200 or not response.body:
             counts["failed"] += 1
+            note(f"http_{response.status}" if response.status else "connection")
             continue
         if "html" not in response.content_type.lower():
             counts["rejected"] += 1
+            note("not_html")
             continue
         html = decode_html(response.body, response.content_type)
         title, description, body, links = extract(html, response.url)
         if not title or len(body) < MIN_BODY_CHARS:
             counts["rejected"] += 1
+            note("no_title" if not title else "short_body")
             continue
         counts["ok"] += 1
         final_url = canonical_url(response.url) or url
@@ -707,11 +715,36 @@ def crawl_site(seed: str, budget: int, fetcher: Fetcher, prior: dict[str, Docume
             queue.append((target, depth + 1))
     if stats is not None:
         stats.update(counts)
+        if reasons:
+            stats["reasons"] = reasons
     return documents
 
 
+#: 閲覧数ランキングから除く名前空間（記事本文がないページ）。
+WIKIPEDIA_NAMESPACES = {
+    "special", "file", "image", "media", "help", "wikipedia", "project", "template", "user", "talk",
+    "category", "portal", "draft", "module", "mediawiki", "book", "timedtext", "gadget",
+    "gadget definition", "widget", "course", "topic",
+    "特別", "ファイル", "画像", "ヘルプ", "プロジェクト", "テンプレート", "利用者", "ノート",
+    "カテゴリ", "ポータル", "下書き", "モジュール", "MediaWiki",
+}
+
+
+def is_wikipedia_article(title: str) -> bool:
+    """ランキングの項目が記事本文を持つかを返します。"""
+    if not title or title in ("-", "Main_Page", "メインページ"):
+        return False
+    prefix, separator, _ = title.partition(":")
+    if separator and prefix.replace("_", " ").lower() in WIKIPEDIA_NAMESPACES:
+        return False
+    return True
+
+
 def wikipedia_titles(fetcher: Fetcher, lang: str, days: int, limit: int) -> list[str]:
-    """閲覧数の多い記事タイトルを新しい順に集めます。"""
+    """閲覧数の多い記事タイトルを新しい順に集めます。
+
+    1 日ごとに上位 1,000 件が返るので、新しい日から順にたどって重複を除きます。
+    """
     today = dt.datetime.now(dt.timezone.utc).date()
     titles: list[str] = []
     seen: set[str] = set()
@@ -730,11 +763,10 @@ def wikipedia_titles(fetcher: Fetcher, lang: str, days: int, limit: int) -> list
         if not data:
             continue
         for group in data.get("items", []):
-            for item in group.get("items", []):
+            # 応答は items[].articles[] に記事ごとの {article, views, rank} が入ります。
+            for item in group.get("articles", []):
                 article = item.get("article", "")
-                if not article or article in seen or article in ("Main_Page", "メインページ"):
-                    continue
-                if article.startswith(("Special:", "特別:", "File:", "ファイル:", "Help:", "Wikipedia:")):
+                if article in seen or not is_wikipedia_article(article):
                     continue
                 seen.add(article)
                 titles.append(article.replace("_", " "))
@@ -743,11 +775,35 @@ def wikipedia_titles(fetcher: Fetcher, lang: str, days: int, limit: int) -> list
     return titles[:limit]
 
 
+#: MediaWiki API が 1 リクエストで返す導入文の最大件数。
+WIKIPEDIA_BATCH = 20
+
+#: タイトルを URL エンコードした長さの上限（長いタイトルで URL が伸びすぎないようにします）。
+WIKIPEDIA_MAX_QUERY_CHARS = 3000
+
+
+def wikipedia_batches(titles: list[str]) -> list[list[str]]:
+    """API の制限（20 件まで）と URL の長さの両方に収まるように、タイトルを分けます。"""
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    size = 0
+    for title in titles:
+        encoded = len(urllib.parse.quote(title, safe="")) + 1
+        if batch and (len(batch) >= WIKIPEDIA_BATCH or size + encoded > WIKIPEDIA_MAX_QUERY_CHARS):
+            batches.append(batch)
+            batch = []
+            size = 0
+        batch.append(title)
+        size += encoded
+    if batch:
+        batches.append(batch)
+    return batches
+
+
 def wikipedia_documents(fetcher: Fetcher, lang: str, titles: list[str]) -> list[Document]:
-    """MediaWiki API で記事の導入文を取得します（1 リクエスト 20 件）。"""
+    """MediaWiki API で記事の導入文を取得します（1 リクエスト 20 件まで）。"""
     documents: list[Document] = []
-    for start in range(0, len(titles), 20):
-        batch = titles[start:start + 20]
+    for batch in wikipedia_batches(titles):
         query = urllib.parse.quote("|".join(batch), safe="|")
         url = (f"https://{lang}.wikipedia.org/w/api.php?action=query&format=json&formatversion=2"
                f"&prop=extracts|info&exintro=1&explaintext=1&exlimit=20&inprop=url&redirects=1&titles={query}")
@@ -868,7 +924,7 @@ def main() -> int:
                 break
             budget = min(budget, remaining)
             remaining -= budget
-            stats: dict[str, int] = {}
+            stats: dict = {}
             futures[pool.submit(crawl_site, url, budget, fetcher, prior, 2, 400, stats)] = (url, stats)
         for future in as_completed(futures):
             url, stats = futures[future]
