@@ -9,6 +9,12 @@
         app:showAsAction="ifRoom" />
 
     <item
+        android:id="@+id/action_new_tab"
+        android:icon="@drawable/ic_add"
+        android:title="@string/new_tab"
+        app:showAsAction="ifRoom" />
+
+    <item
         android:id="@+id/action_reload"
         android:icon="@drawable/ic_refresh"
         android:title="@string/action_reload"
@@ -43,6 +49,12 @@
         android:id="@+id/action_custom_rules"
         android:icon="@drawable/ic_filter_list"
         android:title="@string/action_custom_rules"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_update_filters"
+        android:icon="@drawable/ic_refresh"
+        android:title="@string/action_update_filters"
         app:showAsAction="never" />
 
     <item

@@ -17,3 +17,11 @@ Thumbs.db
 *.p12
 *.pfx
 /keystore/
+
+# Python
+__pycache__/
+*.pyc
+
+# クローラーの状態と生成物
+search-engine/state/
+dist/

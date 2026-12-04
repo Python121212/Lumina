@@ -21,6 +21,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -36,6 +37,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.chip.Chip
@@ -43,6 +45,8 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.lumina.search.databinding.ActivityMainBinding
+import com.lumina.search.filter.ResourceTypes
+import com.lumina.search.index.SearchIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,10 +70,38 @@ class MainActivity : AppCompatActivity() {
     private var currentEngine: SearchEngine = SearchEngine.GOOGLE
     private var lastQuery: String? = null
     private var showingHome = true
+    private var showingResults = false
     private var suggestJob: Job? = null
     private var suppressTextWatcher = false
 
-    private val adBlocker = AdBlocker()
+    /** タブの一覧と、表示中のタブの位置。 */
+    private val tabs = ArrayList<Tab>()
+    private var activeTab = 0
+
+    private val indexUpdater by lazy { IndexUpdater(this) }
+    private lateinit var resultsAdapter: SearchResultsAdapter
+    private var searchJob: Job? = null
+
+    /** 端末内の検索インデックス（バックグラウンドで読み込みます）。 */
+    @Volatile
+    private var searchIndex: SearchIndex? = null
+
+    /** タブ 1 枚の状態。WebView は 1 つを共有し、状態はタブごとに保存します。 */
+    private class Tab {
+        var kind = KIND_HOME
+        var title = ""
+        var url: String? = null
+        var query: String? = null
+        var lastQuery: String? = null
+        var pageHost: String? = null
+        var blocked = 0
+        var state: Bundle? = null
+    }
+
+    private val adBlocker by lazy { AdBlocker(this) }
+
+    /** 2 回目の要素非表示の注入（動的に追加される広告向け）。 */
+    private var cosmeticSecondPass: Runnable? = null
 
     /** 現在表示しているページのホスト（shouldInterceptRequest から参照するため volatile）。 */
     @Volatile
@@ -91,43 +123,73 @@ class MainActivity : AppCompatActivity() {
         setupSearchBox()
         setupSuggestions()
         setupHome()
+        setupTabs()
+        setupResults()
         setupBackHandling()
         updateSearchHint()
 
-        if (savedInstanceState != null) {
-            lastQuery = savedInstanceState.getString(STATE_LAST_QUERY)
-            val history = binding.webView.restoreState(savedInstanceState)
-            val restoredUrl = history?.currentItem?.url
-            if (restoredUrl != null && restoredUrl != "about:blank") {
-                showingHome = false
-                binding.homeView.isVisible = false
-                binding.webView.isVisible = true
+        val state = savedInstanceState
+        val restored = state?.getInt(STATE_TAB_COUNT, 0) ?: 0
+        if (state != null && restored > 0) {
+            for (index in 0 until restored) {
+                val tab = Tab()
+                tab.kind = state.getInt("tab_kind_$index", KIND_HOME)
+                tab.title = state.getString("tab_title_$index", "").orEmpty()
+                tab.url = state.getString("tab_url_$index")
+                tab.query = state.getString("tab_query_$index")
+                tab.lastQuery = state.getString("tab_last_query_$index")
+                tab.pageHost = state.getString("tab_page_host_$index")
+                tab.blocked = state.getInt("tab_blocked_$index", 0)
+                tab.state = state.getBundle("tab_state_$index")
+                tabs.add(tab)
             }
+            activeTab = state.getInt(STATE_ACTIVE_TAB, 0).coerceIn(0, tabs.lastIndex)
+            restoreTab(tabs[activeTab])
         } else {
+            tabs.add(Tab())
+            activeTab = 0
             showHome()
             binding.searchEditText.requestFocus()
             showKeyboard()
         }
+        refreshTabStrip()
+        prepareSearchIndex()
     }
 
     override fun onResume() {
         super.onResume()
         binding.webView.onResume()
+        binding.webView.resumeTimers()
     }
 
     override fun onPause() {
         binding.webView.onPause()
+        // バックグラウンドではタイマーとアニメーションを止めて、電池と CPU を節約します。
+        binding.webView.pauseTimers()
         super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(STATE_LAST_QUERY, lastQuery)
-        binding.webView.saveState(outState)
+        saveCurrentTab()
+        outState.putInt(STATE_TAB_COUNT, tabs.size)
+        outState.putInt(STATE_ACTIVE_TAB, activeTab)
+        tabs.forEachIndexed { index, tab ->
+            outState.putInt("tab_kind_$index", tab.kind)
+            outState.putString("tab_title_$index", tab.title)
+            outState.putString("tab_url_$index", tab.url)
+            outState.putString("tab_query_$index", tab.query)
+            outState.putString("tab_last_query_$index", tab.lastQuery)
+            outState.putString("tab_page_host_$index", tab.pageHost)
+            outState.putInt("tab_blocked_$index", tab.blocked)
+            tab.state?.let { outState.putBundle("tab_state_$index", it) }
+        }
     }
 
     override fun onDestroy() {
         suggestJob?.cancel()
+        cosmeticSecondPass?.let { binding.webView.removeCallbacks(it) }
+        cosmeticSecondPass = null
         binding.webView.stopLoading()
         binding.webView.destroy()
         super.onDestroy()
@@ -152,6 +214,10 @@ class MainActivity : AppCompatActivity() {
         return when (item.itemId) {
             R.id.action_home -> {
                 showHome()
+                true
+            }
+            R.id.action_new_tab -> {
+                openNewTab()
                 true
             }
             R.id.action_reload -> {
@@ -193,6 +259,10 @@ class MainActivity : AppCompatActivity() {
                 showCustomRulesDialog()
                 true
             }
+            R.id.action_update_filters -> {
+                updateFilterLists()
+                true
+            }
             else -> super.onOptionsItemSelected(item)
         }
     }
@@ -227,6 +297,19 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = true
+                // 描画と通信を軽くする設定
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+                setGeolocationEnabled(false)
+                cacheMode = WebSettings.LOAD_DEFAULT
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                defaultTextEncodingName = "UTF-8"
+                offscreenPreRaster = true
+            }
+            overScrollMode = View.OVER_SCROLL_NEVER
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // レンダラープロセスを通常の優先度で維持し、バックグラウンドで終了されにくくします。
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
@@ -252,26 +335,30 @@ class MainActivity : AppCompatActivity() {
                         return null
                     }
                     if (!prefs.adBlockEnabled) return null
-                    if (!adBlocker.shouldBlock(url, false, pageHost)) return null
-                    return blockedResponse(request, url)
+                    val type = ResourceTypes.guess(url, request.requestHeaders)
+                    if (!adBlocker.shouldBlock(url, false, pageHost, type)) return null
+                    return blockedResponse(url, type)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    cosmeticSecondPass?.let { binding.webView.removeCallbacks(it) }
+                    cosmeticSecondPass = null
                     if (url != null && url == view?.url) {
                         // ページ本体の読み込み（iframe では呼ばれない）
                         pageHost = hostOf(url)
                         adBlocker.resetBlockedCount()
                         supportActionBar?.subtitle = null
                     }
-                    if (showingHome) return
+                    if (showingHome || showingResults) return
                     binding.progressBar.isVisible = true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    if (showingHome) return
+                    if (showingHome || showingResults) return
                     binding.progressBar.isVisible = false
+                    currentTab().blocked = adBlocker.blockedCount()
                     updateBlockedSubtitle()
-                    injectAdBlockCss(view)
+                    injectAdBlockCss(view, url)
                 }
 
                 override fun onReceivedError(
@@ -279,15 +366,21 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest?,
                     error: WebResourceError?
                 ) {
-                    if (showingHome || request?.isForMainFrame != true) return
+                    if (showingHome || showingResults || request?.isForMainFrame != true) return
                     binding.progressBar.isVisible = false
                     showLoadError()
                 }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (showingHome) return
+                    if (showingHome || showingResults) return
                     binding.progressBar.isVisible = newProgress < 100
+                }
+
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (title.isNullOrBlank() || showingHome || showingResults) return
+                    currentTab().title = title
+                    refreshTabStrip()
                 }
             }
             setDownloadListener { url, _, _, _, _ -> openExternally(url) }
@@ -319,7 +412,7 @@ class MainActivity : AppCompatActivity() {
             // 検索結果を表示中の場合は、同じキーワードで新しいエンジンで検索し直します。
             val query = lastQuery
             if (query != null && !showingHome) {
-                loadUrl(engine.buildSearchUrl(query))
+                if (engine.isLocal) showLocalResults(query) else loadUrl(engine.buildSearchUrl(query))
             }
         }
     }
@@ -384,8 +477,10 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     binding.suggestionsList.isVisible -> hideSuggestions()
-                    !showingHome && binding.webView.canGoBack() -> binding.webView.goBack()
-                    !showingHome -> showHome()
+                    !showingHome && !showingResults && binding.webView.canGoBack() ->
+                        binding.webView.goBack()
+                    !showingHome || showingResults -> showHome()
+                    tabs.size > 1 -> closeTab(activeTab)
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -418,35 +513,58 @@ class MainActivity : AppCompatActivity() {
         } else {
             lastQuery = text
             prefs.addHistory(text)
-            loadUrl(currentEngine.buildSearchUrl(text))
+            if (currentEngine.isLocal) {
+                showLocalResults(text)
+            } else {
+                loadUrl(currentEngine.buildSearchUrl(text))
+            }
         }
     }
 
     private fun loadUrl(url: String) {
         hideSuggestions()
         showingHome = false
+        showingResults = false
         binding.homeView.isVisible = false
+        binding.resultsView.isVisible = false
         binding.webView.isVisible = true
         binding.progressBar.isVisible = true
         binding.webView.loadUrl(url)
+        val tab = currentTab()
+        tab.blocked = 0
+        tab.kind = KIND_WEB
+        tab.url = url
+        tab.query = null
+        refreshTabStrip()
     }
 
     private fun showHome() {
         showingHome = true
+        showingResults = false
         pageHost = null
         adBlocker.resetBlockedCount()
+        currentTab().blocked = 0
         updateBlockedSubtitle()
         hideSuggestions()
         binding.webView.stopLoading()
         binding.webView.loadUrl("about:blank")
         binding.webView.clearHistory()
         binding.webView.isVisible = false
+        binding.resultsView.isVisible = false
         binding.progressBar.isVisible = false
         binding.homeView.isVisible = true
         refreshHistory()
+        val tab = currentTab()
+        tab.kind = KIND_HOME
+        tab.query = null
+        refreshTabStrip()
     }
 
     private fun reloadPage() {
+        if (showingResults) {
+            currentTab().query?.let { runLocalSearch(it) }
+            return
+        }
         if (currentPageUrl() == null) {
             toast(R.string.no_page_to_open)
             return
@@ -455,7 +573,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun currentPageUrl(): String? {
-        if (showingHome) return null
+        if (showingHome || showingResults) return null
         return binding.webView.url?.takeIf { it != "about:blank" }
     }
 
@@ -472,6 +590,10 @@ class MainActivity : AppCompatActivity() {
 
     /** 設定の変更を反映するために、表示中のページを再読み込みします。 */
     private fun reloadCurrentPage() {
+        if (showingResults) {
+            currentTab().query?.let { runLocalSearch(it) }
+            return
+        }
         if (currentPageUrl() == null) {
             updateBlockedSubtitle()
             return
@@ -640,44 +762,69 @@ class MainActivity : AppCompatActivity() {
     // region ad blocking
 
     private fun reloadAdBlockRules() {
-        val (customHosts, customPaths) = AdBlockRules.parseCustomRules(prefs.customBlockRules)
-        adBlocker.updateRules(
-            hosts = AdBlockRules.defaultHosts + customHosts,
-            paths = AdBlockRules.defaultPaths + customPaths,
-            segments = AdBlockRules.defaultSegments,
-            allowedHosts = prefs.allowedHosts
-        )
+        adBlocker.refresh()
+    }
+
+    /** フィルタリストを取得して、最新の内容に差し替えます。 */
+    private fun updateFilterLists() {
+        lifecycleScope.launch {
+            toast(R.string.filters_updating)
+            val result = withContext(Dispatchers.IO) { adBlocker.updateLists() }
+            val count = adBlocker.networkRuleCount()
+            when {
+                result.updated > 0 -> {
+                    toast(R.string.filters_updated, count)
+                    reloadCurrentPage()
+                }
+                result.failed == 0 -> toast(R.string.filters_unchanged, count)
+                else -> toast(R.string.filters_failed)
+            }
+        }
     }
 
     /** ブロックした件数をツールバーのサブタイトルに表示します。 */
     private fun updateBlockedSubtitle() {
-        val count = if (prefs.adBlockEnabled && !showingHome) adBlocker.blockedCount() else 0
+        val count = if (prefs.adBlockEnabled && !showingHome && !showingResults) currentTab().blocked else 0
         supportActionBar?.subtitle = if (count > 0) getString(R.string.blocked_count, count) else null
     }
 
-    /** ページ内の広告要素を隠すスタイルを注入します。 */
-    private fun injectAdBlockCss(view: WebView?) {
+    /**
+     * ページ内の広告要素を隠すスタイルを注入します。
+     *
+     * ページにある class / id / タグ名を調べ、そのページで有効なセレクタだけを注入します。
+     * 読み込み後に追加される広告のため、少し遅れて 2 回目を行います。
+     */
+    private fun injectAdBlockCss(view: WebView?, url: String?, secondPass: Boolean = false) {
         if (view == null || !prefs.adBlockEnabled) return
-        val host = hostOf(view.url) ?: return
+        val host = hostOf(url) ?: return
+        if (hostOf(view.url) != host) return
         if (adBlocker.isHostAllowed(host)) return
-        view.evaluateJavascript(AdBlockRules.cosmeticScript, null)
+        view.evaluateJavascript(CosmeticInjector.COLLECT_SCRIPT) { result ->
+            if (hostOf(view.url) != host) return@evaluateJavascript
+            val keys = CosmeticInjector.parseKeys(result) ?: return@evaluateJavascript
+            val selectors = adBlocker.selectorsFor(host, keys.classes, keys.ids, keys.tags)
+            val css = CosmeticInjector.buildCss(selectors)
+            if (css.isEmpty()) return@evaluateJavascript
+            view.evaluateJavascript(CosmeticInjector.injectScript(css), null)
+        }
+        if (!secondPass) {
+            val runnable = Runnable { injectAdBlockCss(view, url, secondPass = true) }
+            cosmeticSecondPass = runnable
+            view.postDelayed(runnable, COSMETIC_SECOND_PASS_MS)
+        }
     }
 
     /** ブロックしたリクエストの代わりに返す空のレスポンス。 */
-    private fun blockedResponse(request: WebResourceRequest, url: String): WebResourceResponse {
-        val path = url.substringBefore('?').substringBefore('#').lowercase()
-        val accept = request.requestHeaders?.entries
-            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
-            ?.value
-            .orEmpty()
-        return when {
-            accept.contains("image/") || IMAGE_EXTENSIONS.any { path.endsWith(it) } ->
-                WebResourceResponse("image/gif", null, ByteArrayInputStream(TRANSPARENT_GIF))
-            path.endsWith(".js") ->
-                WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-            else ->
-                WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+    private fun blockedResponse(url: String, type: Int): WebResourceResponse {
+        val resolved = if (type == ResourceTypes.UNKNOWN) ResourceTypes.guess(url, null) else type
+        val (mimeType, body) = when (resolved) {
+            ResourceTypes.IMAGE -> "image/gif" to TRANSPARENT_GIF
+            ResourceTypes.SCRIPT -> "application/javascript" to EMPTY_BODY
+            ResourceTypes.STYLESHEET -> "text/css" to EMPTY_BODY
+            ResourceTypes.SUBDOCUMENT -> "text/html" to EMPTY_BODY
+            else -> "text/plain" to EMPTY_BODY
         }
+        return WebResourceResponse(mimeType, "UTF-8", ByteArrayInputStream(body))
     }
 
     /** 表示中のサイトについて、広告ブロックの許可 / ブロックを切り替えます。 */
@@ -734,6 +881,193 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    // endregion
+
+    // region tabs
+
+    private fun currentTab(): Tab = tabs[activeTab]
+
+    private fun setupTabs() {
+        binding.newTabButton.setOnClickListener { openNewTab() }
+    }
+
+    private fun tabTitle(tab: Tab): String = when {
+        tab.title.isNotBlank() -> tab.title
+        tab.kind == KIND_RESULTS -> tab.query.orEmpty()
+        else -> getString(R.string.new_tab)
+    }
+
+    private fun refreshTabStrip() {
+        binding.tabBar.isVisible = tabs.size > 1
+        binding.tabStrip.removeAllViews()
+        tabs.forEachIndexed { index, tab ->
+            val chip = layoutInflater.inflate(R.layout.item_tab, binding.tabStrip, false) as Chip
+            chip.id = View.generateViewId()
+            chip.text = tabTitle(tab).take(TAB_TITLE_LENGTH)
+            chip.isChecked = index == activeTab
+            chip.setOnClickListener { switchToTab(index) }
+            chip.setOnCloseIconClickListener { closeTab(index) }
+            binding.tabStrip.addView(chip)
+        }
+    }
+
+    private fun openNewTab() {
+        saveCurrentTab()
+        tabs.add(Tab())
+        activeTab = tabs.lastIndex
+        restoreTab(tabs[activeTab])
+        refreshTabStrip()
+        binding.searchEditText.requestFocus()
+        showKeyboard()
+    }
+
+    private fun closeTab(index: Int) {
+        if (tabs.size <= 1) {
+            showHome()
+            return
+        }
+        tabs.removeAt(index)
+        when {
+            index == activeTab -> {
+                activeTab = index.coerceAtMost(tabs.lastIndex)
+                restoreTab(tabs[activeTab])
+            }
+            index < activeTab -> activeTab--
+        }
+        refreshTabStrip()
+    }
+
+    private fun switchToTab(index: Int) {
+        if (index == activeTab || index !in tabs.indices) return
+        saveCurrentTab()
+        activeTab = index
+        restoreTab(tabs[index])
+        refreshTabStrip()
+    }
+
+    /** 表示中のタブの状態を保存します（WebView の履歴とスクロール位置を含みます）。 */
+    private fun saveCurrentTab() {
+        if (tabs.isEmpty()) return
+        val tab = currentTab()
+        tab.lastQuery = lastQuery
+        tab.pageHost = pageHost
+        tab.blocked = adBlocker.blockedCount()
+        if (tab.kind == KIND_WEB && !showingHome && !showingResults) {
+            val state = Bundle()
+            if (binding.webView.saveState(state) != null) tab.state = state
+            binding.webView.url?.takeIf { it != "about:blank" }?.let { tab.url = it }
+            binding.webView.title?.takeIf { it.isNotBlank() }?.let { tab.title = it }
+        }
+    }
+
+    /** タブの状態を画面に反映します。 */
+    private fun restoreTab(tab: Tab) {
+        lastQuery = tab.lastQuery
+        pageHost = tab.pageHost
+        adBlocker.resetBlockedCount()
+        searchJob?.cancel()
+        when (tab.kind) {
+            KIND_WEB -> {
+                showingHome = false
+                showingResults = false
+                binding.homeView.isVisible = false
+                binding.resultsView.isVisible = false
+                binding.webView.isVisible = true
+                binding.progressBar.isVisible = true
+                val state = tab.state
+                if (state == null || binding.webView.restoreState(state) == null) {
+                    binding.webView.loadUrl(tab.url ?: "about:blank")
+                }
+            }
+            KIND_RESULTS -> showLocalResults(tab.query.orEmpty())
+            else -> showHome()
+        }
+        updateBlockedSubtitle()
+    }
+
+    // endregion
+
+    // region local search
+
+    private fun setupResults() {
+        resultsAdapter = SearchResultsAdapter { result -> loadUrl(result.url) }
+        binding.resultsList.layoutManager = LinearLayoutManager(this)
+        binding.resultsList.adapter = resultsAdapter
+        binding.resultsUpdateButton.setOnClickListener { updateSearchIndex() }
+    }
+
+    /** 端末内のインデックスを読み込みます。未インストールなら Wi-Fi 接続時に取得します。 */
+    private fun prepareSearchIndex() {
+        lifecycleScope.launch {
+            val updater = indexUpdater
+            val installed = withContext(Dispatchers.IO) {
+                val index = updater.open()
+                searchIndex = index
+                index != null
+            }
+            if (!installed && withContext(Dispatchers.IO) { updater.isUnmetered() }) {
+                updateSearchIndex()
+            }
+        }
+    }
+
+    private fun showLocalResults(query: String) {
+        hideSuggestions()
+        hideKeyboard()
+        binding.searchEditText.clearFocus()
+        showingHome = false
+        showingResults = true
+        pageHost = null
+        binding.webView.stopLoading()
+        binding.webView.isVisible = false
+        binding.homeView.isVisible = false
+        binding.progressBar.isVisible = false
+        binding.resultsView.isVisible = true
+        val tab = currentTab()
+        tab.kind = KIND_RESULTS
+        tab.query = query
+        tab.title = query
+        updateBlockedSubtitle()
+        refreshTabStrip()
+        runLocalSearch(query)
+    }
+
+    private fun runLocalSearch(query: String) {
+        searchJob?.cancel()
+        searchJob = lifecycleScope.launch {
+            val index = searchIndex ?: withContext(Dispatchers.IO) {
+                indexUpdater.open().also { searchIndex = it }
+            }
+            if (index == null) {
+                resultsAdapter.submit(emptyList())
+                binding.resultsStatus.text = ""
+                binding.resultsEmpty.isVisible = true
+                binding.resultsEmpty.text = getString(R.string.index_not_installed)
+                return@launch
+            }
+            val results = withContext(Dispatchers.Default) { index.search(query, MAX_LOCAL_RESULTS) }
+            resultsAdapter.submit(results)
+            binding.resultsStatus.text = getString(R.string.results_status, results.size, index.documentCount)
+            binding.resultsEmpty.isVisible = results.isEmpty()
+            binding.resultsEmpty.text = getString(R.string.results_empty)
+        }
+    }
+
+    private fun updateSearchIndex() {
+        binding.resultsStatus.text = getString(R.string.index_updating)
+        lifecycleScope.launch {
+            val updater = indexUpdater
+            val result = withContext(Dispatchers.IO) { updater.update() }
+            searchIndex = withContext(Dispatchers.IO) { updater.open() }
+            when {
+                result.updated -> toast(R.string.index_updated, result.documents)
+                result.failed -> toast(R.string.index_failed)
+                else -> toast(R.string.index_unchanged)
+            }
+            if (showingResults) currentTab().query?.let { runLocalSearch(it) }
+        }
     }
 
     // endregion
@@ -814,13 +1148,20 @@ class MainActivity : AppCompatActivity() {
     // endregion
 
     private companion object {
-        const val APP_VERSION = "1.1.0"
+        const val APP_VERSION = "1.2.0"
+        const val COSMETIC_SECOND_PASS_MS = 2500L
+        val EMPTY_BODY = ByteArray(0)
         const val MIN_SUGGESTION_LENGTH = 2
         const val SUGGESTION_DELAY_MS = 250L
         const val MAX_SUGGESTIONS = 8
-        const val STATE_LAST_QUERY = "last_query"
+        const val STATE_TAB_COUNT = "tab_count"
+        const val STATE_ACTIVE_TAB = "active_tab"
+        const val KIND_HOME = 0
+        const val KIND_WEB = 1
+        const val KIND_RESULTS = 2
+        const val TAB_TITLE_LENGTH = 14
+        const val MAX_LOCAL_RESULTS = 30
         val URL_PATTERN = Regex("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(:\\d+)?(/.*)?$")
-        val IMAGE_EXTENSIONS = listOf(".gif", ".png", ".jpg", ".jpeg", ".webp")
 
         /** 1x1 の透明 GIF（ブロックした画像の代わりに返します）。 */
         val TRANSPARENT_GIF: ByteArray = Base64.decode(

@@ -1,0 +1,108 @@
+# Lumina Search のクローラーが取得するサイト（1 行に 1 サイト）。
+# 形式: URL [最大ページ数]
+# robots.txt で禁止されているパスは取得しません。同じ登録可能ドメイン内だけをたどります。
+
+# 日本のニュース・メディア
+https://www3.nhk.or.jp/news/ 200
+https://www.asahi.com/ 150
+https://mainichi.jp/ 150
+https://www.sankei.com/ 150
+https://www.jiji.com/ 120
+https://www.47news.jp/ 120
+https://www.nikkei.com/ 150
+https://www.itmedia.co.jp/ 200
+https://www.watch.impress.co.jp/ 150
+https://gigazine.net/ 150
+https://www.publickey1.jp/ 120
+https://news.livedoor.com/ 150
+
+# 日本の技術情報
+https://qiita.com/ 150
+https://zenn.dev/ 150
+https://note.com/ 100
+https://www.python.jp/ 60
+https://ja.wikibooks.org/ 80
+
+# 行政・公共
+https://www.mhlw.go.jp/ 120
+https://www.meti.go.jp/ 120
+https://www.soumu.go.jp/ 100
+https://www.mlit.go.jp/ 100
+https://www.maff.go.jp/ 100
+https://www.nta.go.jp/ 100
+https://www.jpo.go.jp/ 80
+https://www.jma.go.jp/ 100
+https://www.mofa.go.jp/ 80
+https://www.japan.go.jp/ 60
+
+# 辞書・学術
+https://kotobank.jp/ 150
+https://dictionary.goo.ne.jp/ 100
+https://www.weblio.jp/ 100
+https://www.alc.co.jp/ 80
+https://www.jstage.jst.go.jp/ 80
+https://www.nii.ac.jp/ 60
+https://www.u-tokyo.ac.jp/ 60
+https://www.kyoto-u.ac.jp/ 60
+https://www.keio.ac.jp/ 60
+https://www.waseda.jp/ 60
+
+# 技術ドキュメント
+https://developer.android.com/ 250
+https://developer.mozilla.org/ 300
+https://docs.python.org/3/ 200
+https://doc.rust-lang.org/ 150
+https://go.dev/ 120
+https://nodejs.org/docs/latest/api/ 150
+https://react.dev/ 120
+https://vuejs.org/ 100
+https://kubernetes.io/docs/ 200
+https://docs.docker.com/ 150
+https://git-scm.com/doc 100
+https://docs.github.com/ 150
+https://www.w3.org/ 100
+https://www.rfc-editor.org/ 100
+https://docs.oracle.com/en/java/ 100
+https://learn.microsoft.com/ 200
+https://docs.aws.amazon.com/ 150
+https://cloud.google.com/docs 150
+https://www.typescriptlang.org/docs/ 120
+https://kotlinlang.org/docs/home.html 120
+https://www.php.net/docs.php 100
+https://docs.ruby-lang.org/en/ 80
+https://www.postgresql.org/docs/current/ 150
+https://dev.mysql.com/doc/ 100
+https://sqlite.org/docs.html 80
+https://redis.io/docs/ 100
+https://nginx.org/en/docs/ 100
+https://httpd.apache.org/docs/ 100
+https://www.gnu.org/software/bash/manual/ 60
+https://en.wikibooks.org/ 100
+
+# 英語のニュース・科学
+https://www.bbc.com/news 200
+https://apnews.com/ 150
+https://www.theguardian.com/international 150
+https://www.aljazeera.com/ 120
+https://www.dw.com/en/ 100
+https://www.france24.com/en/ 100
+https://www.abc.net.au/news 120
+https://www.cbc.ca/news 120
+https://www.euronews.com/ 100
+https://www.nasa.gov/ 120
+https://www.nih.gov/ 100
+https://www.cdc.gov/ 100
+https://www.who.int/ 100
+https://arxiv.org/ 120
+https://www.nature.com/ 80
+https://www.sciencedaily.com/ 120
+https://phys.org/ 120
+
+# 国際機関・各国政府
+https://www.imf.org/ 60
+https://www.worldbank.org/ 60
+https://www.oecd.org/ 60
+https://www.un.org/ 80
+https://europa.eu/ 80
+https://www.gov.uk/ 100
+https://www.usa.gov/ 80
